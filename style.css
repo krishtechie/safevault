@@ -7,6 +7,7 @@
   --danger: #ff3b30; --ok: #34c759; --warn: #c27400; --warn-soft: rgba(255, 149, 0, .15);
   --glass: rgba(255, 255, 255, .62); --glass-edge: rgba(255, 255, 255, .85); --glass-shadow: 0 8px 30px rgba(0, 0, 0, .13), 0 1px 3px rgba(0, 0, 0, .07);
   --sheet: #f2f2f7; --toggle-off: rgba(120, 120, 128, .2);
+  --bar: rgba(249, 249, 251, .9);
   --radius: 24px; --row-radius: 14px;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", system-ui, sans-serif;
   --round: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
@@ -19,6 +20,7 @@
     --danger: #ff453a; --ok: #30d158; --warn: #ff9f0a; --warn-soft: rgba(255, 159, 10, .16);
     --glass: rgba(44, 44, 46, .62); --glass-edge: rgba(255, 255, 255, .14); --glass-shadow: 0 8px 30px rgba(0, 0, 0, .5);
     --sheet: #1c1c1e; --toggle-off: rgba(120, 120, 128, .32);
+    --bar: rgba(22, 22, 24, .9);
   }
   .dlg .card, .dlg input, .dlg textarea { --panel: #2c2c2e; }
 }
@@ -229,11 +231,11 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
 
 @media (max-width: 760px) {
   .app { flex-direction: column; }
-  /* Floating glass tab bar, clear of the screen edges */
+  /* Tab bar docked to the bottom edge, so nothing shows beneath it. It grows by the home indicator's height. */
   .side {
-    order: 2; width: auto; height: auto; position: fixed; top: auto; left: 16px; right: 16px;
-    bottom: calc(10px + env(safe-area-inset-bottom)); flex-direction: row; padding: 5px; z-index: 20;
-    border-radius: 999px; background: var(--glass); border: .5px solid var(--glass-edge); box-shadow: var(--glass-shadow);
+    order: 2; width: auto; height: auto; position: fixed; top: auto; left: 0; right: 0; bottom: 0;
+    flex-direction: row; padding: 6px 10px calc(6px + env(safe-area-inset-bottom)); z-index: 20;
+    border-radius: 0; background: var(--bar); border: 0; border-top: .5px solid var(--line); box-shadow: none;
   }
   .brand, .side-foot { display: none; }
   .tabs { flex-direction: row; width: 100%; gap: 0; }
@@ -244,17 +246,18 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
   .tab.active svg { stroke: var(--accent); }
   .topbar { display: flex; justify-content: space-between; align-items: center; padding: calc(8px + env(safe-area-inset-top)) 14px 0; }
   .topbar .btn { background: var(--glass); border: .5px solid var(--glass-edge); box-shadow: 0 2px 10px rgba(0, 0, 0, .08); color: var(--text); }
-  .view { padding: 8px 16px 130px; }
+  .view { padding: 8px 16px calc(96px + env(safe-area-inset-bottom)); }
+  .toast { bottom: calc(84px + env(safe-area-inset-bottom)); }
   .dlg { margin: auto 0 0; width: 100vw; max-width: 100vw; max-height: 92vh; border-radius: 34px 34px 0 0; padding: 26px 16px calc(18px + env(safe-area-inset-bottom)); }
   .dlg::before { content: ""; display: block; width: 36px; height: 5px; border-radius: 3px; background: var(--muted); opacity: .45; margin: -14px auto 14px; }
 }
 /* Respect the system accessibility settings */
 @media (prefers-reduced-transparency: reduce) {
-  :root { --glass: var(--panel); }
+  :root { --glass: var(--panel); --bar: var(--panel); }
   .side, .toast { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 @media (prefers-contrast: more) {
-  :root { --line: rgba(60, 60, 67, .5); --muted: rgba(60, 60, 67, .85); --glass: var(--panel); }
+  :root { --line: rgba(60, 60, 67, .5); --muted: rgba(60, 60, 67, .85); --glass: var(--panel); --bar: var(--panel); }
 }
 @media (prefers-reduced-motion: reduce) { .toast, .btn, .check input, .check input::after { transition: none; } .btn:active { transform: none; } }
 
