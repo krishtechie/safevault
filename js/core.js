@@ -220,7 +220,7 @@ const aad = (username) => te.encode('vault-v1|' + username);
 
 // Raised whenever entries gain a field that an older copy of the app would silently drop.
 // A device running older code then refuses to open (and overwrite) a newer vault and asks for a reload.
-export const VAULT_FORMAT = 4;
+export const VAULT_FORMAT = 5;
 
 export async function encryptVault(encKey, username, items) {
   const iv = randomBytes(12); // fresh nonce on every save
@@ -428,6 +428,7 @@ export function sanitizeItems(items) {
     };
     // Optional fields are present only when set, so older entries keep their exact shape.
     if (it.fav === true) clean.fav = true;
+    if (it.prot === true) clean.prot = true; // asks who is holding the device again before it opens
     if (time(it.trashedAt)) clean.trashedAt = time(it.trashedAt); // in Recently deleted since this time
     if (time(it.pwAt)) clean.pwAt = time(it.pwAt);                // when the password itself was last set
     try { const key = normalizeTotp(it.totp); if (key) clean.totp = key; } catch { /* drop an unusable key */ }
@@ -612,6 +613,8 @@ export const LOG_EVENTS = Object.freeze({
   backup_new: ['New two-factor backup codes created', 'change'],
   sk_on: ['Secret key turned on', 'change'],
   sk_off: ['Secret key turned off', 'change'],
+  device_off_all: ['All other devices signed out', 'change'],
+  gate_fail: ['Wrong answer at a protected entry', 'fail'],
   key_add: ['Security key added', 'change'],
   key_remove: ['Security key removed', 'change'],
   key_used: ['New device approved with a security key', 'ok'],

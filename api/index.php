@@ -243,6 +243,8 @@ const ALERT_EVENTS = [
     'device_new'     => 'Your vault was opened on a new device',
     'device_refused' => 'A signed-out device tried to connect and was refused',
     'device_off'     => 'A device was signed out from another device',
+    'device_off_all' => 'All other devices were signed out',
+    'gate_fail'      => 'A wrong answer was given at a protected entry',
     'login_blocked'  => 'Sign-in was blocked after 5 wrong attempts',
     'pin_locked'     => 'A PIN was turned off after 3 wrong tries',
     'rekey'          => 'Your sign-in details were changed',
@@ -257,7 +259,7 @@ const ALERT_EVENTS = [
     'key_used'       => 'A new device was approved with a security key',
     'key_fail'       => 'A security key check failed',
 ];
-const ALERT_SMART = ['device_new', 'rekey', 'sk_on', 'sk_off', 'recover_ok', 'totp_off', 'recovery_clear', 'login_blocked', 'recover_blocked'];
+const ALERT_SMART = ['device_new', 'device_off_all', 'rekey', 'sk_on', 'sk_off', 'recover_ok', 'totp_off', 'recovery_clear', 'login_blocked', 'recover_blocked'];
 // Which colour the notice carries: green for a normal sign-in, red for a failed or refused attempt, amber for a change.
 const ALERT_TONES = [
     'login_ok' => 'ok', 'device_new' => 'new', 'backup_used' => 'fail',
@@ -287,6 +289,7 @@ const ALERT_BODY = [
     'sk_off'          => 'The secret key for your vault was just turned off. A new device no longer needs it. Your other devices were signed out.',
     'recover_ok'      => 'Your account was just recovered with the recovery key, and new sign-in details were set.',
     'totp_off'        => 'Two-factor sign-in was just turned off. A new device no longer needs an authenticator code.',
+    'device_off_all'  => 'Every other device was just signed out of your vault. Each one erases its copy the next time it connects, and will need your full sign-in to come back.',
     'recovery_clear'  => 'The recovery key for your vault was just removed. The old key no longer works.',
     'login_blocked'   => 'Wrong sign-in details were entered 5 times in a row, so sign-in from that network is paused for 15 minutes.',
     'recover_blocked' => 'A wrong recovery key was entered 5 times in a row, so recovery from that network is paused for 15 minutes.',
@@ -934,10 +937,12 @@ case 'POST totp_enable': {
     $step = totp_match($key, $body['code'] ?? null, 0);
     if ($step === null) fail(400, 'bad_totp');
     $trust = base64_encode(random_bytes(32));
-    $updateUser($u, function (array $fresh) use ($key, $step, $trust, $totpSeal, $trustHash) {
+    $updateUser($u, function (array $fresh) use ($key, $step, $trust, $totpSeal, $trustHash, $dh) {
         $fresh['totp'] = ['secret' => $totpSeal($key), 'last' => $step, 'at' => time()];
         $ua = substr((string)preg_replace('/[^\x20-\x7E]/', '', (string)($_SERVER['HTTP_USER_AGENT'] ?? '')), 0, 200);
-        $fresh['trusted'] = [['h' => $trustHash($trust), 'at' => time(), 'ua' => $ua]]; // only this device starts out trusted
+        $entry = ['h' => $trustHash($trust), 'at' => time(), 'ua' => $ua];
+        if ($dh !== null) $entry['d'] = $dh;
+        $fresh['trusted'] = [$entry]; // only this device starts out trusted
         return $fresh;
     });
     $audit($u, 'totp_on');
@@ -1317,6 +1322,37 @@ case 'POST device_off': {
     out(200, ['ok' => true]);
 }
 
+case 'POST device_off_all': {
+    // The panic button: sign every other device out in one go. Their sessions end at once, their PINs and
+    // two-factor trust are removed, and each erases its copy of the vault the next time it connects.
+    // Sessions on devices that were never listed end too, because the account's generation moves on.
+    $u = require_user();
+    $mine = $_SESSION['d'] ?? null;
+    $count = 0;
+    $pass = $trustHash($body['trust'] ?? null); // this device's own two-factor pass, so it is not asked for a code again
+    $user = $updateUser($u, function (array $user) use ($u, $mine, $pass, &$count, $forgetDevice) {
+        foreach (array_keys($user['devices'] ?? []) as $id) {
+            $id = (string)$id;
+            if ($id === $mine || !empty($user['devices'][$id]['off'])) continue;
+            $user['devices'][$id]['off'] = time();
+            $user = $forgetDevice($u, $user, $id);
+            $count++;
+        }
+        $user['trusted'] = array_values(array_filter($user['trusted'] ?? [], fn($t) =>
+            ($mine !== null && ($t['d'] ?? null) === $mine) || ($pass !== null && hash_equals((string)($t['h'] ?? ''), $pass))));
+        $user['gen'] = (int)($user['gen'] ?? 0) + 1;
+        return $user;
+    });
+    // PINs that belong to no listed device go as well; only this device's stays.
+    foreach (glob($dataDir . '/pins/*.json') ?: [] as $f) {
+        $rec = read_json($f);
+        if (($rec['user'] ?? null) === $u && ($mine === null || ($rec['d'] ?? null) !== $mine)) { @unlink($f); @unlink($f . '.lock'); }
+    }
+    sign_in($u, (int)$user['gen']);
+    $audit($u, 'device_off_all');
+    out(200, ['off' => $count]);
+}
+
 case 'GET log': {
     // The account's access log, newest first. The owner also gets the server-wide failed attempts.
     $u = require_user();
@@ -1351,7 +1387,7 @@ case 'POST note': {
     // Events that happen only on the device (Face ID) are reported here so they appear in the log.
     $u = require_user();
     $e = (string)($body['e'] ?? '');
-    if (!in_array($e, ['bio_ok', 'bio_on', 'bio_off', 'rollback_seen', 'history_restore'], true)) fail(400, 'bad_event');
+    if (!in_array($e, ['bio_ok', 'bio_on', 'bio_off', 'rollback_seen', 'history_restore', 'gate_fail'], true)) fail(400, 'bad_event');
     $audit($u, $e);
     out(200, ['ok' => true]);
 }

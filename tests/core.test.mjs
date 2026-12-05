@@ -605,3 +605,14 @@ test('history travels through encryption and is carried by a merge', async () =>
   const merged = core.mergeItems([{ ...it, hist: undefined, password: 'older', updatedAt: 3 }], back);
   assert.deepEqual(merged.find((x) => x.id === 'h1').hist, [{ p: 'before', at: 4 }]);
 });
+
+/* ---------- Protected entries ---------- */
+
+test('the protected mark is kept only when it is exactly true, and travels through encryption', async () => {
+  const base = { id: 'p1', title: 'Bank', username: '', password: 'x', url: '', notes: '', createdAt: 1, updatedAt: 2 };
+  assert.equal(core.sanitizeItems([{ ...base, prot: true }])[0].prot, true);
+  for (const v of [false, 1, 'true', null, undefined, {}]) assert.ok(!('prot' in core.sanitizeItems([{ ...base, prot: v }])[0]), String(v));
+  const vk = await core.importVaultKey(core.newVaultKeyRaw());
+  const back = await core.decryptVault(vk, 'alice', await core.encryptVault(vk, 'alice', [{ ...base, deleted: false, prot: true }]));
+  assert.equal(back[0].prot, true);
+});

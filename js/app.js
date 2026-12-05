@@ -8,7 +8,7 @@ const API = 'api/index.php';
 // The page and this script are published together. Right after an update a browser can hold one of them from
 // before; the missing parts would then stop the app from starting. When they do not match, fetch fresh copies
 // and reload, once.
-const BUILD = '27';
+const BUILD = '28';
 {
   const page = document.querySelector('meta[name="vault-build"]');
   let tried = false;
@@ -164,6 +164,7 @@ async function copy(text, label = 'Copied') {
 
 const ERRORS = {
   bad_credentials: 'Wrong username or master password.',
+  gate_offline: 'The PIN needs internet. Use the master password instead.',
   bad_credentials_sk: 'Wrong master password or secret key.',
   need_secret_key: 'This account uses a secret key. Enter it above. You can see it on a device that is already signed in, under Settings, Secret key.',
   bad_secret_key: 'That does not look like a secret key. It is 25 letters and digits, shown in five groups of five.',
@@ -656,6 +657,8 @@ async function refreshQuick() {
 
 function lock(message = '') {
   if (!S.encKey) return;
+  gateUntil = 0;
+  gateDone(false);
   const user = S.username;
   Object.assign(S, { username: null, encKey: null, auth: null, salt: null, kdf: null, wrap: null, hasRecovery: false, items: [], rev: 0, dirty: false });
   S.totp = false;
@@ -973,6 +976,7 @@ const recents = {
 const ICON = {
   user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.500 20a7.500 7.500 0 0 1 15 0',
   key: 'M15 9a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM12 12v8M12 16h3M12 20h2',
+  lock: 'M8 11V8a4 4 0 0 1 8 0v3M6.500 11h11v9h-11z',
 };
 function iconButton(kind, label, onClick) {
   const b = document.createElement('button');
@@ -991,6 +995,110 @@ function iconButton(kind, label, onClick) {
   b.addEventListener('click', onClick);
   return b;
 }
+
+/* ---------- Protected entries ---------- */
+// A protected entry asks who is holding the device again before it opens or its password is copied, even though
+// the vault is unlocked: Face ID or Touch ID, the PIN, or the master password. One answer covers two minutes.
+// This guards an unlocked phone or laptop in someone else's hands. It is a check in the app, not a second layer
+// of encryption: the vault is already open in memory while unlocked.
+const GATE_MS = 2 * 60 * 1000;
+let gateUntil = 0;
+let gateResolve = null;
+let gateBusy = false;
+function gateMode(m) {
+  $('gatePinField').hidden = m !== 'pin';
+  $('gatePassField').hidden = m !== 'pass';
+  $('gateSwitch').hidden = !(quick && quick.pin);
+  $('gateSwitch').textContent = m === 'pin' ? 'Use master password instead' : 'Use PIN instead';
+  $('gateDlg').dataset.mode = m;
+  $('gatePin').value = '';
+  $('gatePass').value = '';
+  setTimeout(() => (m === 'pin' ? $('gatePin') : $('gatePass')).focus(), 0);
+}
+function gateDone(ok) {
+  if (ok) gateUntil = Date.now() + GATE_MS;
+  const res = gateResolve;
+  gateResolve = null;
+  if ($('gateDlg').open) $('gateDlg').close();
+  $('gatePin').value = '';
+  $('gatePass').value = '';
+  if (res) res(ok);
+}
+function passGate(it) {
+  if (!it || !it.prot || Date.now() < gateUntil) return Promise.resolve(true);
+  if (gateResolve) return Promise.resolve(false);
+  return new Promise((res) => {
+    gateResolve = res;
+    $('gateName').textContent = it.title || 'this entry';
+    $('gateMsg').textContent = '';
+    const bio = !!(quick && quick.bio && quick.username === S.username);
+    $('gateBio').hidden = !bio;
+    $('gateBio').textContent = 'Use ' + bioName;
+    gateMode(quick && quick.pin && quick.username === S.username ? 'pin' : 'pass');
+    $('gateDlg').showModal();
+    if (bio) gateBio();
+  });
+}
+async function gateBio() {
+  if (gateBusy || !gateResolve) return;
+  gateBusy = true;
+  try {
+    const kek = await core.bioKek(await bioSecret(quick.bio));
+    (await core.unwrapKey(kek, quick.username, quick.bio.wrap, 'bio')).fill(0);
+    gateDone(true);
+  } catch { /* cancelled or refused: the PIN or master password is right there */ }
+  finally { gateBusy = false; }
+}
+async function gateSubmit() {
+  if (gateBusy || !gateResolve) return;
+  const msg = $('gateMsg');
+  msg.textContent = '';
+  gateBusy = true;
+  $('gateOk').disabled = true;
+  try {
+    if ($('gateDlg').dataset.mode === 'pin') {
+      const pin = $('gatePin').value;
+      if (!/^\d{6}$/.test(pin)) throw new Error('pin_format');
+      const pinAuth = await core.derivePinAuth(pin, quick.pin.kdev);
+      let r;
+      try { r = await api('pin_unlock', { deviceId: quick.pin.deviceId, pinAuth }); }
+      catch (e) {
+        if (e.offline) throw new Error('gate_offline');
+        if (e.message === 'pin_locked' || e.message === 'pin_gone') { delete quick.pin; await saveQuick(); gateMode('pass'); renderAccount(); }
+        if (e.message === 'bad_pin') {
+          const left = e.data && e.data.left;
+          throw new Error(`Wrong PIN. ${left} ${left === 1 ? 'try' : 'tries'} left before the master password is required.`);
+        }
+        throw e;
+      }
+      const kek = await core.pinKek(quick.pin.kdev, core.b64.dec(r.ksrv));
+      (await core.unwrapKey(kek, quick.username, quick.pin.wrap, 'pin')).fill(0);
+    } else {
+      try { await confirmMaster($('gatePass').value); }
+      catch (e) {
+        if (e.message === 'bad_current') authed(() => api('note', { e: 'gate_fail' })).catch(() => {});
+        throw e;
+      }
+    }
+    gateDone(true);
+  } catch (e) {
+    msg.textContent = explain(e);
+    $('gatePin').value = '';
+    $('gatePass').value = '';
+  } finally {
+    gateBusy = false;
+    $('gateOk').disabled = false;
+  }
+}
+$('gateForm').addEventListener('submit', (e) => { e.preventDefault(); gateSubmit(); });
+$('gateBio').addEventListener('click', gateBio);
+$('gateCancel').addEventListener('click', () => gateDone(false));
+$('gateSwitch').addEventListener('click', () => { $('gateMsg').textContent = ''; gateMode($('gateDlg').dataset.mode === 'pin' ? 'pass' : 'pin'); });
+$('gateDlg').addEventListener('close', () => gateDone(false));
+$('gatePin').addEventListener('input', () => {
+  $('gatePin').value = $('gatePin').value.replace(/\D/g, '').slice(0, 6);
+  if ($('gatePin').value.length === 6) gateSubmit();
+});
 
 function entryRow(it) {
   const li = document.createElement('li');
@@ -1011,15 +1119,31 @@ function entryRow(it) {
   const s = document.createElement('div');
   s.className = 'item-sub';
   s.textContent = it.username || (it.url || '').replace(/^https?:\/\//, '').replace(/\/$/, '') || '';
+  if (it.prot) { // a small lock beside the name of a protected entry
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('class', 'prot-mark');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', 'Protected');
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', ICON.lock);
+    svg.append(path);
+    t.append(' ', svg);
+  }
   text.append(t, s);
   main.append(av, text);
-  main.addEventListener('click', () => openItem(it.id));
+  main.addEventListener('click', async () => { if (await passGate(it)) openItem(it.id); });
   li.append(main);
   const what = it.title || 'entry';
   if (it.username) {
     li.append(iconButton('user', 'Copy username for ' + what, () => { recents.touch(it.id); copy(it.username, 'Username copied'); }));
   }
-  li.append(iconButton('key', 'Copy password for ' + what, () => { recents.touch(it.id); copy(it.password, 'Password copied'); }));
+  li.append(iconButton('key', 'Copy password for ' + what, async () => {
+    if (!(await passGate(it))) return;
+    recents.touch(it.id);
+    copy(it.password, 'Password copied');
+  }));
   return li;
 }
 
@@ -1123,6 +1247,7 @@ function openItem(id, why = '') {
   $('fNotes').value = it?.notes || '';
   $('fTotp').value = it?.totp || '';
   $('fFav').checked = !!it?.fav;
+  $('fProt').checked = !!it?.prot;
   $('fTags').value = (it?.tags || []).join(', ');
   renderTagPick();
   refreshGo();
@@ -1291,9 +1416,10 @@ $('itemForm').addEventListener('submit', async (ev) => {
   }
   const data = { ...clean, updatedAt: Date.now(), deleted: false };
   if ($('fFav').checked) data.fav = true;
+  if ($('fProt').checked) data.prot = true;
   if (editingId) {
     const i = S.items.findIndex((x) => x.id === editingId);
-    const { fav, totp, tags, ...kept } = S.items[i]; // optional fields come only from the form
+    const { fav, prot, totp, tags, ...kept } = S.items[i]; // optional fields come only from the form
     // The password's age restarts only when the password itself changes.
     if (kept.password !== data.password) {
       data.pwAt = data.updatedAt;
@@ -1451,7 +1577,7 @@ function healthGroup(title, tone, note, rows) {
     fix.className = 'h-fix';
     fix.textContent = 'Fix';
     fix.setAttribute('aria-label', 'Fix ' + (it.title || 'entry'));
-    fix.addEventListener('click', () => openItem(it.id, why));
+    fix.addEventListener('click', async () => { if (await passGate(it)) openItem(it.id, why); });
     row.append(info, fix);
     card.append(row);
   }
@@ -2255,6 +2381,16 @@ function renderDevices(list) {
   }
   $('devList').replaceChildren(frag);
 }
+// The panic button: every other device is signed out at once and erases its copy when it next connects.
+armed($('devOffAll'), 'Sign out all other devices', async () => {
+  $('devMsg').textContent = '';
+  try {
+    const r = await authed(() => api('device_off_all', { trust: trust && trust.username === S.username ? trust.token : undefined }));
+    toast(r.off ? `Signed out ${r.off} ${r.off === 1 ? 'device' : 'devices'}. Each erases its copy when it next connects` : 'No other device was signed in. Old sessions were ended');
+    await loadDevices();
+  } catch (e) { $('devMsg').textContent = e.offline ? 'Signing devices out needs internet.' : 'Could not sign the other devices out. Try again.'; }
+});
+
 async function loadDevices() {
   if (!S.encKey) return;
   try {

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="vault-build" content="27">
+<meta name="vault-build" content="28">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://api.pwnedpasswords.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
@@ -338,6 +338,8 @@
         <summary><h3>Devices</h3><span class="fold-sub">Where your account is signed in</span></summary>
         <p class="muted">Every browser and phone signed in to your account. Signing one out ends its session, turns off its PIN, and makes it erase its copy of the vault the next time it connects. If a device was lost or stolen, change your master password as well.</p>
         <div id="devList" class="log"></div>
+        <p class="muted">Lost a device, or not sure where you are signed in? This signs every other device out at once.</p>
+        <button id="devOffAll" class="btn danger" type="button">Sign out all other devices</button>
         <p id="devMsg" class="muted"></p>
       </details>
       <details class="card fold" name="settings">
@@ -463,6 +465,7 @@
     </label>
     <div id="tagPick" class="chips pick" role="group" aria-label="Your tags" hidden></div>
     <label class="check"><input id="fFav" type="checkbox"> Favourite</label>
+    <label class="check"><input id="fProt" type="checkbox"> <span>Protected<span class="check-sub">Ask for Face ID, PIN or master password before this entry opens</span></span></label>
     <label>Notes
       <textarea id="fNotes" rows="2" maxlength="5000" autocomplete="off"></textarea>
     </label>
@@ -477,6 +480,27 @@
 </dialog>
 
 <!-- Recently deleted -->
+<dialog id="gateDlg" class="dlg">
+  <form id="gateForm" method="dialog" autocomplete="off" novalidate>
+    <h2>Protected entry</h2>
+    <p class="muted gate-why">Confirm it is you to open <strong id="gateName"></strong>.</p>
+    <button id="gateBio" class="btn primary gate-bio" type="button" hidden>Use Face ID</button>
+    <label id="gatePinField" hidden>PIN
+      <input id="gatePin" class="pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off">
+    </label>
+    <label id="gatePassField">Master password
+      <input id="gatePass" type="password" autocomplete="off">
+    </label>
+    <button id="gateSwitch" class="link" type="button" hidden>Use master password instead</button>
+    <p id="gateMsg" class="msg" role="alert"></p>
+    <div class="row end">
+      <span class="grow"></span>
+      <button id="gateCancel" class="btn" type="button">Cancel</button>
+      <button id="gateOk" class="btn primary" type="submit">Confirm</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="trashDlg" class="dlg">
   <h2>Recently deleted</h2>
   <p class="muted">Deleted entries stay here for 30 days, then they are removed for good on every device.</p>
