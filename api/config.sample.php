@@ -32,6 +32,9 @@ return [
     // 'alert_email' => 'you@example.com',
     // Optional. 'all' sends an email for every event in the Access log.
     // 'alert_level' => 'all',
+
+    // Optional. How many access log entries are kept per account, between 500 and 20000. Older ones are dropped.
+    // 'log_keep' => 2000,
     // Optional. Events to leave out of the emails, by their log name. For example, to skip ordinary sign-ins:
     // 'alert_skip' => ['login_ok'],
     // Optional. Adds an "Open Vault" button to the emails. Must be the https address of your own vault.

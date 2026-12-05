@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="vault-build" content="28">
+<meta name="vault-build" content="29">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://api.pwnedpasswords.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
@@ -344,7 +344,9 @@
       </details>
       <details class="card fold" name="settings">
         <summary><h3>Access log</h3><span class="fold-sub">Sign-ins and attempts on your account</span></summary>
-        <p class="muted">Every sign-in, failed attempt and security change on your account, from any device. The server keeps the latest 500 events.</p>
+        <p class="muted">Every sign-in, failed attempt and security change on your account, from any device. The server keeps the latest <span id="logKeep">2000</span> events. Each entry carries a fingerprint of the one before it, so a changed or deleted entry shows up here.</p>
+        <p id="logTrust" class="trust"></p>
+        <button id="logAccept" class="link" type="button" hidden>Trust the log as it is now</button>
         <div class="split">
           <label>Show
             <select id="logType">
@@ -370,6 +372,10 @@
         <div class="row">
           <button id="logRefresh" class="btn small" type="button">Refresh</button>
           <span id="logCount" class="muted"></span>
+        </div>
+        <div class="row wrap log-export">
+          <button id="logCsv" class="btn small" type="button">Export as spreadsheet (CSV)</button>
+          <button id="logJson" class="btn small" type="button">Export for a log tool (JSON Lines)</button>
         </div>
         <p id="logScope" class="muted"></p>
         <p id="logMsg" class="msg"></p>

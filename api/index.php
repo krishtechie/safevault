@@ -354,7 +354,7 @@ function alert_html(string $title, string $tone, array $rows, string $foot, ?str
     return $out;
 }
 
-$alert = function (string $u, string $event) use ($cfg, $ip, $dh, $dataDir): void {
+$alert = function (string $u, string $event, string $ref = '') use ($cfg, $ip, $dh, $dataDir): void {
     $to = $cfg['alert_email'] ?? null;
     if (!is_string($to) || !filter_var($to, FILTER_VALIDATE_EMAIL) || !isset(ALERT_EVENTS[$event]) || $u === '_server') return;
     if (in_array($event, (array)($cfg['alert_skip'] ?? []), true)) return;
@@ -379,6 +379,8 @@ $alert = function (string $u, string $event) use ($cfg, $ip, $dh, $dataDir): voi
     $now = new DateTime('now', new DateTimeZone($tz));
     $when = $now->format('D, j M Y, g:i A') . ' ' . ($tz === 'UTC' ? 'UTC' : $now->format('T'));
     $rows = ['Account' => $u, 'When' => $when, 'Device' => ua_label($ua), 'Address' => $ip];
+    // The log entry's number and fingerprint. Kept in your inbox, they are a record the server cannot quietly rewrite.
+    if ($ref !== '') $rows['Log entry'] = $ref;
     $lead = ALERT_BODY[$event] ?? '';
     $foot = in_array($event, ['login_blocked', 'recover_blocked'], true)
         ? 'If this was you, wait 15 minutes and try again. If it was not, nothing was opened: the block held. The full record is under Settings, Access log.'
@@ -405,24 +407,46 @@ $alert = function (string $u, string $event) use ($cfg, $ip, $dh, $dataDir): voi
     if (!$sent) @mail($to, 'Vault notice: ' . ALERT_EVENTS[$event], $body, $headers);
 };
 
-$audit = function (string $u, string $event, ?string $typed = null, bool $quiet = false) use ($dataDir, $ip, $alert): void {
-    if (!$quiet) $alert($u, $event);
+// The access log is a chain: every entry carries a number, the fingerprint of the entry before it, and its own
+// fingerprint over all of its fields. Changing or removing an entry breaks every fingerprint after it, and a device
+// that remembers the last fingerprint it saw notices a rewritten or shortened log the next time it looks.
+function audit_hash(int $n, int $t, string $e, string $ip, string $ua, string $u, string $p): string {
+    return hash('sha256', implode("\n", [$n, $t, $e, $ip, $ua, $u, $p]));
+}
+$logKeep = (int)($cfg['log_keep'] ?? 2000);
+$logKeep = max(500, min(20000, $logKeep));
+$audit = function (string $u, string $event, ?string $typed = null, bool $quiet = false) use ($dataDir, $ip, $alert, $logKeep): void {
     // $u = '_server' is the server-wide log of attempts that belong to no account (or to someone else's).
     $file = "$dataDir/logs/$u.log";
     $ua = substr((string)preg_replace('/[^\x20-\x7E]/', '', (string)($_SERVER['HTTP_USER_AGENT'] ?? '')), 0, 200);
-    $row = ['t' => time(), 'e' => $event, 'ip' => $ip, 'ua' => $ua];
-    if ($typed !== null) $row['u'] = substr((string)preg_replace('/[^\x21-\x7E]/', '', $typed), 0, 40);
-    $line = json_encode($row, JSON_UNESCAPED_SLASHES) . "\n";
-    $new = !is_file($file);
-    @file_put_contents($file, $line, FILE_APPEND | LOCK_EX);
-    if ($new) @chmod($file, 0600);
-    clearstatcache(true, $file);
-    if ((int)@filesize($file) > 160000) {
-        with_lock($file . '.lock', function () use ($file) {
-            $lines = file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
-            file_put_contents($file, implode("\n", array_slice($lines, -500)) . "\n", LOCK_EX);
-        });
-    }
+    $who = $typed === null ? null : substr((string)preg_replace('/[^\x21-\x7E]/', '', $typed), 0, 40);
+    $ref = '';
+    with_lock($file . '.lock', function () use ($file, $event, $ip, $ua, $who, $logKeep, &$ref) {
+        $new = !is_file($file);
+        $lines = $new ? [] : (file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: []);
+        // Continue from the newest entry that is part of the chain. Entries from before the chain existed have none.
+        $n = 0;
+        $p = str_repeat('0', 64);
+        for ($i = count($lines) - 1; $i >= 0; $i--) {
+            $last = json_decode($lines[$i], true);
+            if (is_array($last) && is_int($last['n'] ?? null) && is_string($last['h'] ?? null)) { $n = $last['n']; $p = $last['h']; break; }
+        }
+        $row = ['n' => $n + 1, 't' => time(), 'e' => $event, 'ip' => $ip, 'ua' => $ua];
+        if ($who !== null) $row['u'] = $who;
+        $row['p'] = $p;
+        $row['h'] = audit_hash($row['n'], $row['t'], $event, $ip, $ua, (string)($who ?? ''), $p);
+        $ref = '#' . $row['n'] . ', fingerprint ' . substr($row['h'], 0, 16);
+        $line = json_encode($row, JSON_UNESCAPED_SLASHES);
+        if (count($lines) >= $logKeep + 200) {
+            // Retention: the oldest entries are dropped. The chain stays checkable from the oldest entry kept.
+            $lines[] = $line;
+            file_put_contents($file, implode("\n", array_slice($lines, -$logKeep)) . "\n", LOCK_EX);
+        } else {
+            file_put_contents($file, $line . "\n", FILE_APPEND | LOCK_EX);
+        }
+        if ($new) @chmod($file, 0600);
+    });
+    if (!$quiet) $alert($u, $event, $ref);
 };
 
 // Failed and blocked attempts are also copied to the server-wide log with the username that was typed,
@@ -1356,31 +1380,35 @@ case 'POST device_off_all': {
 case 'GET log': {
     // The account's access log, newest first. The owner also gets the server-wide failed attempts.
     $u = require_user();
-    $read = function (string $name) use ($dataDir): array {
+    $read = function (string $name, string $src) use ($dataDir, $logKeep): array {
         $file = "$dataDir/logs/$name.log";
         $rows = [];
-        foreach (array_slice(is_file($file) ? (file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: []) : [], -500) as $line) {
+        foreach (array_slice(is_file($file) ? (file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: []) : [], -$logKeep) as $line) {
             $row = json_decode($line, true);
             if (is_array($row) && is_int($row['t'] ?? null) && is_string($row['e'] ?? null)) {
-                $e = ['t' => $row['t'], 'e' => $row['e'], 'ip' => (string)($row['ip'] ?? ''), 'ua' => (string)($row['ua'] ?? '')];
+                $e = ['t' => $row['t'], 'e' => $row['e'], 'ip' => (string)($row['ip'] ?? ''), 'ua' => (string)($row['ua'] ?? ''), 's' => $src];
                 if (isset($row['u'])) $e['u'] = (string)$row['u'];
+                // The chain fields go out as stored, so the app can check every fingerprint itself.
+                if (is_int($row['n'] ?? null) && is_string($row['p'] ?? null) && is_string($row['h'] ?? null)) {
+                    $e['n'] = $row['n']; $e['p'] = $row['p']; $e['h'] = $row['h'];
+                }
                 $rows[] = $e;
             }
         }
         return $rows;
     };
-    $entries = $read($u);
+    $entries = $read($u, 'account');
     $owner = $isOwner($u);
     if ($owner) {
         // Attempts on this account are already in its own log; add everything aimed at other names.
-        foreach ($read('_server') as $row) if (($row['u'] ?? '') !== $u) $entries[] = $row;
+        foreach ($read('_server', 'server') as $row) if (($row['u'] ?? '') !== $u) $entries[] = $row;
     }
     // Newest first; events in the same second keep the order they were written in.
     foreach ($entries as $i => $row) $entries[$i]['i'] = $i;
     usort($entries, fn($x, $y) => [$y['t'], $y['i']] <=> [$x['t'], $x['i']]);
-    $entries = array_map(function ($row) { unset($row['i']); return $row; }, array_slice($entries, 0, 500));
+    $entries = array_map(function ($row) { unset($row['i']); return $row; }, array_slice($entries, 0, $logKeep));
     $places = $geo(array_column($entries, 'ip'));
-    out(200, ['entries' => $entries, 'ip' => $ip, 'owner' => $owner, 'where' => (object)$places['where'], 'geo' => $places['state']]);
+    out(200, ['entries' => $entries, 'ip' => $ip, 'owner' => $owner, 'keep' => $logKeep, 'where' => (object)$places['where'], 'geo' => $places['state']]);
 }
 
 case 'POST note': {

@@ -363,3 +363,10 @@ html.sheet-open body { position: fixed; left: 0; right: 0; overflow: hidden; }
 .gate-why { text-align: center; margin: -6px 0 16px; }
 .gate-bio { display: block; width: 100%; margin: 0 0 14px; }
 #devOffAll { margin-top: 4px; }
+
+/* Access log: the result of the fingerprint check, and the export buttons. */
+.trust { font-size: 15px; line-height: 1.35; margin: 0 0 10px; }
+.trust:empty { display: none; }
+.trust.ok { color: var(--ok, #248a3d); }
+.trust.bad { color: var(--danger); font-weight: 600; }
+.log-export { margin: 4px 0 12px; }

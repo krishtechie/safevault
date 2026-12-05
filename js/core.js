@@ -727,6 +727,48 @@ export function importCsv(text, existing = []) {
 
 /* ---------- Rollback detection ---------- */
 
+// The access log is a chain: each entry carries its number, the fingerprint of the entry before it, and its own
+// fingerprint over every field. The app recomputes all of them instead of taking the server's word for it.
+export const auditHash = (e) => sha256Hex([e.n, e.t, e.e, e.ip, e.ua, e.u === undefined ? '' : e.u, e.p].join('\n'));
+
+// Checks the entries the server sent (any order). `remembered` is the newest entry this device saw last time,
+// { n, h }, or null. Returns what was found:
+//   ok        every fingerprint is right and the log continues from what this device remembers
+//   empty     nothing to check yet
+//   broken    an entry was changed, or one is missing from the middle (at = its number)
+//   rewritten the entry this device remembers now has a different fingerprint
+//   truncated the log ends before the entry this device remembers
+// `head` is the newest checked entry, to remember for next time. `legacy` counts entries from before the chain.
+export async function verifyLog(entries, remembered = null) {
+  const own = entries.filter((e) => e.s !== 'server');
+  const chain = own.filter((e) => Number.isInteger(e.n) && typeof e.h === 'string').sort((a, b) => a.n - b.n);
+  const out = { state: 'ok', checked: 0, legacy: own.length - chain.length, head: null, at: null, server: 0 };
+  let prev = null;
+  for (const e of chain) {
+    const linked = !prev || (e.n === prev.n + 1 && e.p === prev.h);
+    if (!linked || (await auditHash(e)) !== e.h) return { ...out, state: 'broken', at: linked ? e.n : prev.n + 1 };
+    prev = e;
+    out.checked++;
+  }
+  // The server-wide entries (owner only) arrive with gaps, because attempts on this account are listed above.
+  // Each is still checked on its own, and against its neighbour where the numbers run on.
+  const others = entries.filter((e) => e.s === 'server' && Number.isInteger(e.n) && typeof e.h === 'string').sort((a, b) => a.n - b.n);
+  prev = null;
+  for (const e of others) {
+    if ((await auditHash(e)) !== e.h || (prev && e.n === prev.n + 1 && e.p !== prev.h)) return { ...out, state: 'broken', at: e.n, where: 'server' };
+    prev = e;
+    out.server++;
+  }
+  if (chain.length) out.head = { n: chain[chain.length - 1].n, h: chain[chain.length - 1].h };
+  if (remembered && Number.isInteger(remembered.n)) {
+    if (!chain.length || remembered.n > out.head.n) return { ...out, state: 'truncated', at: remembered.n };
+    const same = chain.find((e) => e.n === remembered.n);
+    if (same && same.h !== remembered.h) return { ...out, state: 'rewritten', at: remembered.n };
+  }
+  if (!chain.length && !others.length) out.state = 'empty';
+  return out;
+}
+
 export async function sha256Hex(text) {
   const d = new Uint8Array(await crypto.subtle.digest('SHA-256', te.encode(text)));
   return [...d].map((b) => b.toString(16).padStart(2, '0')).join('');

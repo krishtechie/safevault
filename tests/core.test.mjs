@@ -616,3 +616,83 @@ test('the protected mark is kept only when it is exactly true, and travels throu
   const back = await core.decryptVault(vk, 'alice', await core.encryptVault(vk, 'alice', [{ ...base, deleted: false, prot: true }]));
   assert.equal(back[0].prot, true);
 });
+
+/* ---------- Access log chain ---------- */
+
+async function chainOf(count, start = 1, prev = '0'.repeat(64)) {
+  const out = [];
+  let p = prev;
+  for (let i = 0; i < count; i++) {
+    const e = { n: start + i, t: 1000 + i, e: i % 2 ? 'login_ok' : 'login_fail', ip: '10.0.0.' + i, ua: 'Mozilla/5.0 test', s: 'account', p };
+    if (i % 3 === 0) e.u = 'someone';
+    e.h = await core.auditHash(e);
+    p = e.h;
+    out.push(e);
+  }
+  return out;
+}
+
+test('an untouched log checks out, in any order, and reports its newest entry', async () => {
+  const log = await chainOf(6);
+  const r = await core.verifyLog([...log].reverse());
+  assert.equal(r.state, 'ok');
+  assert.equal(r.checked, 6);
+  assert.deepEqual(r.head, { n: 6, h: log[5].h });
+  assert.equal((await core.verifyLog(log, { n: 4, h: log[3].h })).state, 'ok');
+  assert.equal((await core.verifyLog([])).state, 'empty');
+});
+
+test('the fingerprint covers every field of an entry', async () => {
+  const [e] = await chainOf(1);
+  for (const [k, v] of [['n', 2], ['t', 5], ['e', 'rekey'], ['ip', '10.9.9.9'], ['ua', 'other'], ['u', 'else'], ['p', 'f'.repeat(64)]]) {
+    assert.notEqual(await core.auditHash({ ...e, [k]: v }), e.h, k);
+  }
+  const { u, ...noUser } = e;
+  assert.notEqual(await core.auditHash(noUser), e.h);
+});
+
+test('a changed, removed or reordered entry is found, with its number', async () => {
+  const log = await chainOf(6);
+  const edited = log.map((e) => (e.n === 3 ? { ...e, e: 'login_ok', ip: '1.2.3.4' } : e));
+  assert.deepEqual([(await core.verifyLog(edited)).state, (await core.verifyLog(edited)).at], ['broken', 3]);
+  const removed = log.filter((e) => e.n !== 4);
+  assert.deepEqual([(await core.verifyLog(removed)).state, (await core.verifyLog(removed)).at], ['broken', 4]);
+  const swapped = log.map((e) => (e.n === 2 ? { ...log[4], n: 2 } : e));
+  assert.equal((await core.verifyLog(swapped)).state, 'broken');
+});
+
+test('a log rewritten with fresh fingerprints, or cut short, is caught by what the device remembers', async () => {
+  const log = await chainOf(6);
+  const remembered = { n: 6, h: log[5].h };
+  // an attacker removes entry 3 and recomputes everything after it: the chain is perfect again
+  const forged = [...log.slice(0, 2), ...(await chainOf(3, 3, log[1].h))];
+  assert.equal((await core.verifyLog(forged)).state, 'ok');
+  assert.deepEqual([(await core.verifyLog(forged, remembered)).state, (await core.verifyLog(forged, remembered)).at], ['truncated', 6]);
+  const same = [...log.slice(0, 2), ...(await chainOf(4, 3, log[1].h)).map((e) => ({ ...e, t: e.t + 50 }))];
+  for (const e of same.slice(2)) { e.p = same[same.indexOf(e) - 1].h; e.h = await core.auditHash(e); }
+  assert.deepEqual([(await core.verifyLog(same, remembered)).state, (await core.verifyLog(same, remembered)).at], ['rewritten', 6]);
+  assert.equal((await core.verifyLog(log.slice(0, 4), remembered)).state, 'truncated');
+  assert.equal((await core.verifyLog([], remembered)).state, 'truncated');
+});
+
+test('retention dropping old entries from the front is not an alarm', async () => {
+  const log = await chainOf(10);
+  const kept = log.slice(4);
+  assert.equal((await core.verifyLog(kept)).state, 'ok');
+  assert.equal((await core.verifyLog(kept, { n: 2, h: log[1].h })).state, 'ok');
+  assert.equal((await core.verifyLog(kept, { n: 8, h: log[7].h })).state, 'ok');
+});
+
+test('entries from before the chain are counted, not failed, and server-wide entries are checked with gaps', async () => {
+  const log = await chainOf(3);
+  const legacy = [{ t: 5, e: 'login_ok', ip: '10.0.0.1', ua: 'x', s: 'account' }, { t: 6, e: 'login_ok', ip: '10.0.0.1', ua: 'x', s: 'account' }];
+  const r = await core.verifyLog([...legacy, ...log]);
+  assert.deepEqual([r.state, r.checked, r.legacy], ['ok', 3, 2]);
+  assert.equal((await core.verifyLog(legacy)).state, 'empty');
+  const server = (await chainOf(6)).map((e) => ({ ...e, s: 'server' })).filter((e) => e.n !== 3);
+  const both = await core.verifyLog([...log, ...server]);
+  assert.deepEqual([both.state, both.checked, both.server], ['ok', 3, 5]);
+  const bad = server.map((e) => (e.n === 5 ? { ...e, ip: '6.6.6.6' } : e));
+  const found = await core.verifyLog([...log, ...bad]);
+  assert.deepEqual([found.state, found.at, found.where], ['broken', 5, 'server']);
+});

@@ -8,7 +8,7 @@ const API = 'api/index.php';
 // The page and this script are published together. Right after an update a browser can hold one of them from
 // before; the missing parts would then stop the app from starting. When they do not match, fetch fresh copies
 // and reload, once.
-const BUILD = '28';
+const BUILD = '29';
 {
   const page = document.querySelector('meta[name="vault-build"]');
   let tried = false;
@@ -128,7 +128,7 @@ async function wipeDevice(message) {
   trust = null;
   recents.clear();
   breach.clear();
-  for (const k of ['quick', 'trust', 'state', 'unlock', 'sk']) await store.del(k).catch(() => {});
+  for (const k of ['quick', 'trust', 'state', 'unlock', 'sk', 'loghead']) await store.del(k).catch(() => {});
   await newDid();
   if (S.encKey) lock(message);
   else { setAuthMode('unlock'); $('authMsg').textContent = message; }
@@ -711,6 +711,9 @@ function lock(message = '') {
   $('recOut').hidden = true;
   $('list').replaceChildren();
   $('logList').replaceChildren();
+  $('logTrust').textContent = '';
+  $('logAccept').hidden = true;
+  logEntries = [];
   logEntries = [];
   $('logCount').textContent = '';
   $('healthOut').replaceChildren();
@@ -2027,6 +2030,74 @@ $('csvBtn').addEventListener('click', () => withButton($('csvBtn'), $('csvMsg'),
 
 let logEntries = [];
 let logIp = '';
+let logCheck = null;
+
+// What the fingerprint check found, in words. The device remembers the newest entry it has checked, so a log that
+// was edited, rewritten or cut short on the server shows up here the next time it is opened.
+const LOG_TRUST = {
+  broken: (r) => `Warning: the access log was changed on the server. Entry #${r.at}${r.where === 'server' ? ' of the server-wide log' : ''} is missing or does not match its fingerprint.`,
+  rewritten: (r) => `Warning: the access log was rewritten on the server. Entry #${r.at} is not the one this device saw before.`,
+  truncated: (r) => `Warning: the access log is shorter than it was. This device last saw entry #${r.at}, and it is gone.`,
+};
+async function checkLog() {
+  const kept = await store.get('loghead').catch(() => null);
+  const remembered = kept && kept.username === S.username ? kept : null;
+  const r = await core.verifyLog(logEntries, remembered);
+  logCheck = r;
+  const el = $('logTrust');
+  const bad = !!LOG_TRUST[r.state];
+  el.className = 'trust ' + (bad ? 'bad' : 'ok');
+  $('logAccept').hidden = !bad;
+  if (bad) el.textContent = LOG_TRUST[r.state](r);
+  else if (r.state === 'empty') el.textContent = r.legacy ? 'These entries were recorded before integrity checking began. New ones are fingerprinted.' : '';
+  else {
+    const parts = [`Integrity checked: ${r.checked + r.server} ${r.checked + r.server === 1 ? 'entry' : 'entries'}, every fingerprint matches${r.head ? `, up to entry #${r.head.n}` : ''}.`];
+    if (r.legacy) parts.push(`${r.legacy} older ${r.legacy === 1 ? 'entry was' : 'entries were'} recorded before integrity checking began.`);
+    el.textContent = parts.join(' ');
+    if (r.head) await store.set('loghead', { username: S.username, ...r.head }).catch(() => {});
+  }
+}
+// After a move to a new server or a restore from a backup the log really is different. This accepts it as it stands.
+armed($('logAccept'), 'Trust the log as it is now', async () => {
+  await store.del('loghead').catch(() => {});
+  const r = await core.verifyLog(logEntries, null);
+  if (r.state === 'broken') { toast('The log still does not match its own fingerprints, so it cannot be trusted'); return; }
+  await checkLog();
+});
+
+// Exports carry the chain fields, so the fingerprints can be checked again outside the app.
+const csvCell = (v) => {
+  let t = String(v ?? '');
+  if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; // a spreadsheet must never run a cell that came from someone's browser name
+  return '"' + t.replace(/"/g, '""') + '"';
+};
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+const logStamp = () => new Date().toISOString().slice(0, 10);
+const oldestFirst = () => [...logEntries].reverse();
+$('logCsv').addEventListener('click', () => {
+  if (!logEntries.length) { $('logMsg').textContent = 'There is nothing to export yet.'; return; }
+  const head = ['entry', 'time_utc', 'event', 'description', 'address', 'place', 'device', 'username_tried', 'log', 'previous_fingerprint', 'fingerprint'];
+  const rows = oldestFirst().map((e) => [
+    e.n ?? '', new Date(e.t * 1000).toISOString(), e.e, (core.LOG_EVENTS[e.e] || ['Other activity'])[0], e.ip, e.where || '',
+    e.ua, e.u ?? '', e.s === 'server' ? 'server-wide' : 'account', e.p ?? '', e.h ?? '',
+  ].map(csvCell).join(','));
+  download(`vault-access-log-${logStamp()}.csv`, [head.join(','), ...rows].join('\r\n') + '\r\n', 'text/csv');
+});
+$('logJson').addEventListener('click', () => {
+  if (!logEntries.length) { $('logMsg').textContent = 'There is nothing to export yet.'; return; }
+  const lines = oldestFirst().map((e) => JSON.stringify({
+    n: e.n, time: new Date(e.t * 1000).toISOString(), t: e.t, event: e.e, description: (core.LOG_EVENTS[e.e] || ['Other activity'])[0],
+    outcome: (core.LOG_EVENTS[e.e] || ['', 'ok'])[1], src_ip: e.ip, place: e.where || undefined, user_agent: e.ua, username_tried: e.u,
+    log: e.s === 'server' ? 'server-wide' : 'account', prev: e.p, hash: e.h,
+  }));
+  download(`vault-access-log-${logStamp()}.jsonl`, lines.join('\n') + '\n', 'application/x-ndjson');
+});
 
 function renderLog() {
   const rows = core.filterLog(logEntries, { type: $('logType').value, days: +$('logDays').value, text: $('logSearch').value });
@@ -2081,7 +2152,9 @@ async function loadLog() {
     if (r.geo === 'failed') notes.push('City lookup did not return anything just now. The lookup service may be busy, or your hosting may block outgoing requests. It is tried again within the hour.');
     if (r.geo === 'off') notes.push('City lookup is switched off in the server settings.');
     $('logScope').textContent = notes.join(' ');
+    if (r.keep) $('logKeep').textContent = r.keep;
     renderLog();
+    await checkLog();
   } catch (e) {
     msg.textContent = e.offline ? 'The access log needs internet.' : explain(e);
   }
@@ -2149,6 +2222,7 @@ $('signOutBtn').addEventListener('click', async () => {
   await store.del('quick').catch(() => {});
   await store.del('trust').catch(() => {});
   await store.del('sk').catch(() => {});
+  await store.del('loghead').catch(() => {});
   await store.del('state');
   await newDid(); // the server has forgotten this device; it starts afresh next time
   lock();
