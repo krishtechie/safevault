@@ -696,3 +696,99 @@ test('entries from before the chain are counted, not failed, and server-wide ent
   const found = await core.verifyLog([...log, ...bad]);
   assert.deepEqual([found.state, found.at, found.where], ['broken', 5, 'server']);
 });
+
+/* ---------- Security posture ---------- */
+
+const NOW = 1_800_000_000_000;
+const DAYMS = 86400000;
+const strongFacts = () => ({
+  reg: false, keep: 2000, alerts: true,
+  devices: [{ last: NOW / 1000 - 3600, current: true }, { last: NOW / 1000 - 5 * 86400 }, { last: NOW / 1000 - 400 * 86400, off: 1 }],
+  health: { leaked: 0, weak: 0, reused: 0, checked: 40 }, breachAt: NOW - 2 * DAYMS,
+  sk: true, totp: true, keys: 2, backup: 10, recovery: true, lockMin: 5, prot: 3,
+  kdf: { alg: 'argon2id', m: 65536, t: 3, p: 1, sk: 1 }, https: true,
+  log: { state: 'ok', checked: 120, head: { n: 120, h: 'x' }, failed7: 1, blocked7: 0 }, versions: 6, backupAt: NOW - 3 * DAYMS,
+});
+const statusOf = (p, id) => p.controls.find((c) => c.id === id).status;
+
+test('a fully set up account scores 100, with built-in and by-hand controls left out of the score', () => {
+  const p = core.assessPosture(strongFacts(), NOW);
+  assert.equal(p.score, 100);
+  assert.deepEqual([p.fail, p.warn, p.next.length], [0, 0, 0]);
+  assert.equal(p.scored, p.pass);
+  assert.equal(statusOf(p, 'DE-5'), 'manual');
+  assert.equal(statusOf(p, 'RS-1'), 'builtin');
+  assert.ok(p.controls.length > p.scored);
+  // every control is filed under a real function and carries a category, a title and evidence
+  for (const c of p.controls) {
+    assert.ok(core.CSF[c.fn], c.id);
+    assert.match(c.ref, /^(GV|ID|PR|DE|RS|RC)\.[A-Z]{2}$/, c.id);
+    assert.equal(c.ref.slice(0, 2), c.fn, c.id);
+    assert.ok(c.title && c.evidence && core.POSTURE_STATUS[c.status], c.id);
+  }
+  assert.equal(new Set(p.controls.map((c) => c.id)).size, p.controls.length);
+  assert.deepEqual([...new Set(p.controls.map((c) => c.fn))], ['GV', 'ID', 'PR', 'DE', 'RS', 'RC']);
+});
+
+test('each weakness moves exactly its own control', () => {
+  const cases = [
+    ['GV-1', { reg: true }, 'fail'], ['ID-2', { health: { leaked: 2, weak: 0, reused: 0, checked: 40 } }, 'fail'],
+    ['ID-2', { breachAt: 0 }, 'warn'], ['ID-3', { health: { leaked: 0, weak: 3, reused: 2, checked: 40 } }, 'warn'],
+    ['PR-1', { sk: false }, 'fail'], ['PR-3', { keys: 0 }, 'warn'], ['PR-4', { lockMin: 60 }, 'warn'], ['PR-4', { lockMin: 0 }, 'warn'],
+    ['PR-5', { prot: 0 }, 'warn'], ['PR-6', { kdf: { alg: 'argon2id', m: 19456, t: 2, p: 1 } }, 'warn'], ['PR-7', { https: false }, 'fail'],
+    ['DE-1', { log: { state: 'rewritten', at: 7, checked: 9 } }, 'fail'], ['DE-1', { log: { state: 'empty', checked: 0 } }, 'warn'],
+    ['DE-2', { alerts: false }, 'fail'], ['DE-3', { breachAt: NOW - 45 * DAYMS }, 'warn'],
+    ['DE-4', { log: { state: 'ok', checked: 5, head: { n: 5 }, failed7: 9, blocked7: 1 } }, 'warn'],
+    ['RS-2', { backup: 2 }, 'warn'], ['RS-2', { backup: 0 }, 'fail'], ['RC-1', { recovery: false }, 'fail'],
+    ['RC-2', { versions: 0 }, 'warn'], ['RC-3', { backupAt: 0 }, 'warn'], ['RC-3', { backupAt: NOW - 40 * DAYMS }, 'warn'],
+  ];
+  const base = core.assessPosture(strongFacts(), NOW);
+  for (const [id, change, want] of cases) {
+    const p = core.assessPosture({ ...strongFacts(), ...change }, NOW);
+    assert.equal(statusOf(p, id), want, id + ' ' + JSON.stringify(change));
+    const moved = p.controls.filter((c, i) => c.status !== base.controls[i].status).map((c) => c.id);
+    assert.ok(moved.includes(id) && moved.every((m) => m === id || (id === 'ID-2' && m === 'DE-3') || (id === 'DE-3' && m === 'ID-2') || (id.startsWith('DE-') && m.startsWith('DE-'))), id + ' moved ' + moved);
+    assert.ok(p.score < 100, id);
+  }
+});
+
+test('turning two-factor off fails it, fails the key control and makes backup codes not applicable', () => {
+  const p = core.assessPosture({ ...strongFacts(), totp: false, keys: 0, backup: 0 }, NOW);
+  assert.deepEqual([statusOf(p, 'PR-2'), statusOf(p, 'PR-3'), statusOf(p, 'RS-2')], ['fail', 'fail', 'na']);
+});
+
+test('a device not seen for 90 days is flagged, a signed-out one is ignored', () => {
+  const f = strongFacts();
+  f.devices[1].last = NOW / 1000 - 120 * 86400;
+  const p = core.assessPosture(f, NOW);
+  assert.equal(statusOf(p, 'ID-1'), 'warn');
+  assert.match(p.controls.find((c) => c.id === 'ID-1').evidence, /^2 devices signed in\. 1 not seen/);
+});
+
+test('what could not be read is marked so, never passed or failed, and stays out of the score', () => {
+  const p = core.assessPosture({ ...strongFacts(), reg: undefined, keep: undefined, alerts: undefined, devices: null, log: null, versions: null }, NOW);
+  for (const id of ['GV-1', 'GV-2', 'ID-1', 'DE-1', 'DE-2', 'DE-4', 'RC-2']) assert.equal(statusOf(p, id), 'unknown', id);
+  assert.equal(p.score, 100);
+  assert.ok(p.scored < core.assessPosture(strongFacts(), NOW).scored);
+});
+
+test('the score is half credit for partly, none for not in place, and failures come first in what to fix', () => {
+  const p = core.assessPosture({ ...strongFacts(), sk: false, recovery: false, prot: 0, keys: 0 }, NOW);
+  assert.deepEqual([p.fail, p.warn], [2, 2]);
+  assert.equal(p.score, Math.round(100 * (p.pass + 1) / p.scored));
+  assert.deepEqual(p.next.map((c) => c.status), ['fail', 'fail', 'warn', 'warn']);
+  assert.ok(p.next.every((c) => c.fix || c.id === 'PR-5'));
+});
+
+test('the report is a readable document with one table per function and no broken table cells', () => {
+  const p = core.assessPosture({ ...strongFacts(), sk: false }, NOW);
+  const md = core.postureReport(p, { account: 'alice|x', now: NOW, build: '31' });
+  assert.match(md, /^# Vault security posture report/);
+  assert.ok(md.includes('- Account: alice/x') && md.includes('- App build: 31') && md.includes('2027-01-15T08:00:00.000Z'));
+  assert.ok(md.includes('It is not an independent audit'));
+  for (const name of Object.values(core.CSF)) assert.ok(md.includes('## ' + name), name);
+  const rows = md.split('\n').filter((l) => l.startsWith('| ') && !l.startsWith('| Control') && !l.startsWith('| ---'));
+  assert.equal(rows.length, p.controls.length);
+  for (const r of rows) assert.equal(r.split('|').length, 6, r);
+  assert.ok(rows.some((r) => r.includes('PR-1 Secret key is on | PR.AA | Not in place |')));
+});

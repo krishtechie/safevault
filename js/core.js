@@ -837,6 +837,132 @@ export function healthFindings(items, breach = {}, now = Date.now()) {
   return { leaked, reused, weak, old, total: ids.size, checked: liveItems.length };
 }
 
+/* ---------- Security posture ---------- */
+
+// A self-assessment of the account's security controls, worked out from live settings. Each control is filed under
+// a NIST Cybersecurity Framework 2.0 function and category, has a status, and says what the status rests on.
+//   pass, warn, fail   scored: in place, partly in place, not in place
+//   builtin            always on by design, listed for completeness, not scored
+//   manual             cannot be seen from inside the app, to be confirmed by the person
+//   unknown            could not be read just now
+//   na                 does not apply to this account as it is set up
+// `f` holds plain facts gathered by the app; anything it could not read is left undefined or null.
+export const CSF = { GV: 'Govern', ID: 'Identify', PR: 'Protect', DE: 'Detect', RS: 'Respond', RC: 'Recover' };
+export const POSTURE_STATUS = { pass: 'In place', warn: 'Partly', fail: 'Not in place', builtin: 'Built in', manual: 'Check by hand', unknown: 'Not read', na: 'Not applicable' };
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+
+export function assessPosture(f, now = Date.now()) {
+  const DAY = 86400000;
+  const out = [];
+  const add = (id, ref, title, status, evidence, fix = '') => out.push({ id, fn: id.slice(0, 2), ref, title, status, evidence, fix });
+  const days = (t) => Math.floor((now - t) / DAY);
+  const known = (v) => v !== undefined && v !== null;
+
+  // Govern
+  if (!known(f.reg)) add('GV-1', 'GV.PO', 'Account sign-up is closed', 'unknown', 'The server could not be asked.');
+  else add('GV-1', 'GV.PO', 'Account sign-up is closed', f.reg ? 'fail' : 'pass',
+    f.reg ? 'The server still accepts new accounts from anyone holding the invite code. Set allow_registration to false in config.php.' : 'The server accepts no new accounts.');
+  add('GV-2', 'GV.PO', 'Log retention is defined', known(f.keep) ? 'pass' : 'unknown',
+    known(f.keep) ? `The server keeps the latest ${f.keep} access log entries per account.` : 'The server could not be asked.');
+
+  // Identify
+  if (!Array.isArray(f.devices)) add('ID-1', 'ID.AM', 'Devices with access are known and in use', 'unknown', 'The device list could not be read.', 'devFold');
+  else {
+    const active = f.devices.filter((d) => !d.off);
+    const stale = active.filter((d) => d.last && now - d.last * 1000 > 90 * DAY).length;
+    add('ID-1', 'ID.AM', 'Devices with access are known and in use', stale ? 'warn' : 'pass',
+      `${plural(active.length, 'device')} signed in.` + (stale ? ` ${stale} not seen for over 90 days: sign ${stale === 1 ? 'it' : 'them'} out.` : ' All seen within 90 days.'), 'devFold');
+  }
+  const h = f.health || { leaked: 0, weak: 0, reused: 0, checked: 0 };
+  add('ID-2', 'ID.RA', 'No saved password is known to be leaked', h.leaked ? 'fail' : (f.breachAt ? 'pass' : 'warn'),
+    h.leaked ? `${plural(h.leaked, 'password')} found in known leaks. Change ${h.leaked === 1 ? 'it' : 'them'}.`
+      : (f.breachAt ? `None of ${plural(h.checked, 'password')} was found in known leaks at the last check.` : 'The breach check has not been run on this device.'), 'healthBtn');
+  add('ID-3', 'ID.RA', 'No weak or reused passwords', h.weak || h.reused ? 'warn' : 'pass',
+    h.weak || h.reused ? `${plural(h.weak, 'weak password')}, ${h.reused} reused, out of ${h.checked}.` : `All ${plural(h.checked, 'password')} are strong and unique.`, 'healthBtn');
+
+  // Protect
+  add('PR-1', 'PR.AA', 'Secret key is on', f.sk ? 'pass' : 'fail',
+    f.sk ? 'A new device needs the secret key as well as the master password.' : 'The master password alone signs a new device in.', 'skStatus');
+  add('PR-2', 'PR.AA', 'Two-factor sign-in is on', f.totp ? 'pass' : 'fail',
+    f.totp ? 'A new device must pass a second step.' : 'A new device is not asked for a second step.', 'tfaStatus');
+  add('PR-3', 'PR.AA', 'A phishing-resistant second step is set up', f.totp && f.keys > 0 ? 'pass' : (f.totp ? 'warn' : 'fail'),
+    f.totp && f.keys > 0 ? `${plural(f.keys, 'security key')} added. The typed code still works beside ${f.keys === 1 ? 'it' : 'them'}.`
+      : (f.totp ? 'No security key is added, so the second step is a typed code, which a look-alike site could capture.' : 'Two-factor sign-in is off.'), 'keyAdd');
+  const slow = !(f.lockMin > 0) || f.lockMin > 15;
+  add('PR-4', 'PR.AA', 'The app locks itself when left alone', slow ? 'warn' : 'pass',
+    f.lockMin > 0 ? `This device locks after ${plural(f.lockMin, 'minute')} without use.` + (slow ? ' 15 minutes or less is safer.' : '') : 'Auto-lock is off on this device.', 'lockMin');
+  add('PR-5', 'PR.AA', 'Sensitive entries ask again before opening', f.prot > 0 ? 'pass' : 'warn',
+    f.prot > 0 ? `${plural(f.prot, 'entry', 'entries')} marked protected.` : 'No entry is marked protected. Mark your bank and main email.');
+  const k = f.kdf || {};
+  const strong = k.alg === 'argon2id' && k.m >= 65536 && k.t >= 3;
+  add('PR-6', 'PR.DS', 'The vault is encrypted with current settings', strong ? 'pass' : 'warn',
+    `Key from Argon2id, ${Math.round((k.m || 0) / 1024)} MiB, ${k.t || 0} passes. Data sealed with AES-256-GCM on the device.` + (strong ? '' : ' These settings are below the current default: change the master password to renew them.'), 'cpCur');
+  add('PR-7', 'PR.DS', 'The connection to the server is encrypted', f.https ? 'pass' : 'fail', f.https ? 'The app was loaded over HTTPS.' : 'The app was not loaded over HTTPS.');
+
+  // Detect
+  const lg = f.log;
+  if (!lg) add('DE-1', 'DE.CM', 'The access log is intact', 'unknown', 'The access log could not be read.', 'logRefresh');
+  else if (['broken', 'rewritten', 'truncated'].includes(lg.state)) add('DE-1', 'DE.CM', 'The access log is intact', 'fail', `The log on the server does not match what this device checked before (${lg.state}, entry #${lg.at}).`, 'logRefresh');
+  else if (lg.state === 'empty') add('DE-1', 'DE.CM', 'The access log is intact', 'warn', 'No fingerprinted entries yet. Entries are chained from the next event on.', 'logRefresh');
+  else add('DE-1', 'DE.CM', 'The access log is intact', 'pass', `${plural(lg.checked, 'entry', 'entries')} checked on this device, every fingerprint matches, up to entry #${lg.head ? lg.head.n : 0}.`, 'logRefresh');
+  if (!known(f.alerts)) add('DE-2', 'DE.CM', 'Security changes are emailed to you', 'unknown', 'The server could not be asked.');
+  else add('DE-2', 'DE.CM', 'Security changes are emailed to you', f.alerts ? 'pass' : 'fail',
+    f.alerts ? 'The server emails you about new devices and changes to sign-in.' : 'No alert address is set in config.php, so nothing is emailed.');
+  const stale = !f.breachAt || now - f.breachAt > 30 * DAY;
+  add('DE-3', 'DE.CM', 'Passwords are checked against leaks regularly', stale ? 'warn' : 'pass',
+    f.breachAt ? `Last checked on this device ${days(f.breachAt) === 0 ? 'today' : plural(days(f.breachAt), 'day') + ' ago'}.` + (stale ? ' Run it at least monthly.' : '') : 'Never run on this device.', 'healthBtn');
+  if (lg && known(lg.blocked7)) add('DE-4', 'DE.AE', 'No sign-in was blocked in the last 7 days', lg.blocked7 ? 'warn' : 'pass',
+    `${plural(lg.failed7 || 0, 'wrong attempt')} and ${plural(lg.blocked7, 'block')} in the last 7 days.` + (lg.blocked7 ? ' Review the access log.' : ''), 'logRefresh');
+  else add('DE-4', 'DE.AE', 'No sign-in was blocked in the last 7 days', 'unknown', 'The access log could not be read.', 'logRefresh');
+  add('DE-5', 'DE.CM', 'The live site matches the published code', 'manual', 'Checked from outside the app by a scheduled job on GitHub. Confirm the latest run there is green.');
+
+  // Respond
+  add('RS-1', 'RS.MI', 'A lost device can be cut off from anywhere', 'builtin', 'Any device can be signed out remotely, or all others at once. A signed-out device erases its copy.', 'devFold');
+  if (!f.totp) add('RS-2', 'RS.MA', 'Spare codes exist for a lost authenticator', 'na', 'Not applicable while two-factor sign-in is off.', 'tfaStatus');
+  else add('RS-2', 'RS.MA', 'Spare codes exist for a lost authenticator', f.backup >= 4 ? 'pass' : (f.backup > 0 ? 'warn' : 'fail'),
+    `${plural(f.backup || 0, 'backup code')} left.` + (f.backup >= 4 ? '' : ' Create a new set.'), 'tfaStatus');
+  add('RS-3', 'RS.MA', 'Every security event is recorded', 'builtin', 'Sign-ins, failures and changes are written to a chained log and can be exported.', 'logRefresh');
+
+  // Recover
+  add('RC-1', 'RC.RP', 'A recovery key exists', f.recovery ? 'pass' : 'fail',
+    f.recovery ? 'A forgotten master password can be replaced with the recovery key.' : 'A forgotten master password would lock the vault for good.', 'recStatus');
+  if (!known(f.versions)) add('RC-2', 'RC.RP', 'Earlier versions of the vault are kept', 'unknown', 'Version history could not be read.', 'histFold');
+  else add('RC-2', 'RC.RP', 'Earlier versions of the vault are kept', f.versions > 0 ? 'pass' : 'warn',
+    f.versions > 0 ? `${plural(f.versions, 'earlier version')} on the server.` : 'No earlier version yet. One is kept at the next save.', 'histFold');
+  const oldBackup = !f.backupAt || now - f.backupAt > 30 * DAY;
+  add('RC-3', 'RC.RP', 'An encrypted backup was downloaded recently', oldBackup ? 'warn' : 'pass',
+    f.backupAt ? `Last downloaded on this device ${days(f.backupAt) === 0 ? 'today' : plural(days(f.backupAt), 'day') + ' ago'}.` + (oldBackup ? ' Download a fresh one.' : '') : 'No backup has been downloaded on this device.', 'exportBtn');
+
+  const scored = out.filter((c) => ['pass', 'warn', 'fail'].includes(c.status));
+  const count = (s) => out.filter((c) => c.status === s).length;
+  const score = scored.length ? Math.round(100 * (count('pass') + 0.5 * count('warn')) / scored.length) : 0;
+  const next = [...out.filter((c) => c.status === 'fail'), ...out.filter((c) => c.status === 'warn')];
+  return { controls: out, score, scored: scored.length, pass: count('pass'), warn: count('warn'), fail: count('fail'), next };
+}
+
+// The assessment as a document someone else can read: Markdown, one table per function.
+export function postureReport(p, meta) {
+  const cell = (v) => String(v).replace(/\|/g, '/').replace(/\s+/g, ' ').trim();
+  const lines = [
+    '# Vault security posture report', '',
+    `- Account: ${cell(meta.account)}`,
+    `- Generated: ${new Date(meta.now).toISOString()}`,
+    `- App build: ${cell(meta.build)}`,
+    `- Score: ${p.score}% (${p.pass} in place, ${p.warn} partly, ${p.fail} not in place, of ${p.scored} scored controls)`, '',
+    'This is a self-assessment made by the app from live settings on the device named above. It is not an independent audit.',
+    'Controls are filed under NIST Cybersecurity Framework 2.0 categories. "Built in" controls are always on by design and are not scored.',
+    '"Check by hand" controls cannot be seen from inside the app.', '',
+  ];
+  for (const [fn, name] of Object.entries(CSF)) {
+    const rows = p.controls.filter((c) => c.fn === fn);
+    if (!rows.length) continue;
+    lines.push(`## ${name}`, '', '| Control | NIST CSF | Status | Evidence |', '| --- | --- | --- | --- |');
+    for (const c of rows) lines.push(`| ${c.id} ${cell(c.title)} | ${c.ref} | ${POSTURE_STATUS[c.status]} | ${cell(c.evidence)} |`);
+    lines.push('');
+  }
+  return lines.join('\n');
+}
+
 /* ---------- Version history ---------- */
 
 // What going back to an earlier copy would do, without doing it.

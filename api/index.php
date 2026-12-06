@@ -1111,7 +1111,9 @@ case 'POST logout': {
 case 'GET account': {
     $u = require_user();
     $user = read_json($userFile($u)) ?? fail(404, 'no_account');
-    out(200, ['wrap' => $user['wrap'] ?? null, 'recovery' => !empty($user['rec']), 'totp' => !empty($user['totp']), 'backup' => count($user['totp']['backup'] ?? []), 'keys' => $keyList($user)]);
+    // 'srv' holds three facts about how this server is set up, for the security posture page. No secrets, no addresses.
+    $srv = ['alerts' => !empty($cfg['alert_email']), 'reg' => !empty($cfg['allow_registration']), 'keep' => $logKeep];
+    out(200, ['wrap' => $user['wrap'] ?? null, 'recovery' => !empty($user['rec']), 'totp' => !empty($user['totp']), 'backup' => count($user['totp']['backup'] ?? []), 'keys' => $keyList($user), 'srv' => $srv]);
 }
 
 case 'POST setwrap': {

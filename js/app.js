@@ -8,7 +8,7 @@ const API = 'api/index.php';
 // The page and this script are published together. Right after an update a browser can hold one of them from
 // before; the missing parts would then stop the app from starting. When they do not match, fetch fresh copies
 // and reload, once.
-const BUILD = '30';
+const BUILD = '31';
 {
   const page = document.querySelector('meta[name="vault-build"]');
   let tried = false;
@@ -714,6 +714,11 @@ function lock(message = '') {
   $('logTrust').textContent = '';
   $('logAccept').hidden = true;
   logEntries = [];
+  posture = null;
+  if ($('postureDlg').open) $('postureDlg').close();
+  $('postList').replaceChildren();
+  $('postScore').textContent = '';
+  $('postLine').textContent = '';
   logEntries = [];
   $('logCount').textContent = '';
   $('healthOut').replaceChildren();
@@ -957,7 +962,7 @@ function showView(name) {
   if (name === 'vault' && wideScreen() && !$('itemDlg').open) setTimeout(() => $('search').focus(), 0);
   for (const t of document.querySelectorAll('.tab')) t.classList.toggle('active', t.dataset.view === name);
 }
-for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => { showView(t.dataset.view); if (t.dataset.view === 'settings') { loadLog(); loadDevices(); loadAccountInfo(); } if (t.dataset.view === 'health') refreshHealth(); });
+for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => { showView(t.dataset.view); if (t.dataset.view === 'health') refreshPosture(); if (t.dataset.view === 'settings') { loadLog(); loadDevices(); loadAccountInfo(); } if (t.dataset.view === 'health') refreshHealth(); });
 
 const live = () => S.items.filter((it) => !it.deleted && !it.trashedAt);
 const trashed = () => S.items.filter((it) => !it.deleted && it.trashedAt).sort((a, b) => b.trashedAt - a.trashedAt);
@@ -1675,6 +1680,144 @@ $('healthBtn').addEventListener('click', async () => {
   refreshHealth();
 });
 
+/* ---------- Security posture ---------- */
+// A self-assessment of the account's controls from live settings: what is in place, what is weak, what to fix next,
+// filed under NIST CSF 2.0. Everything is read on this device or asked of the server just now; nothing is stored.
+let posture = null;
+async function gatherPosture() {
+  const quiet = (p) => p.catch(() => null);
+  const [acct, devs, log, hist] = await Promise.all([
+    quiet(authed(() => api('account'))), quiet(authed(() => api('devices'))),
+    quiet(authed(() => api('log'))), quiet(authed(() => api('history'))),
+  ]);
+  if (!S.encKey) return null;
+  const saved = breach.read();
+  const hf = core.healthFindings(S.items, saved ? saved.r : {});
+  let logFacts = null;
+  if (log && Array.isArray(log.entries)) {
+    const kept = await store.get('loghead').catch(() => null);
+    const r = await core.verifyLog(log.entries, kept && kept.username === S.username ? kept : null);
+    const week = Date.now() / 1000 - 7 * 86400;
+    const recent = log.entries.filter((e) => e.s !== 'server' && e.t >= week);
+    logFacts = {
+      state: r.state, at: r.at, checked: r.checked, head: r.head,
+      failed7: recent.filter((e) => ['login_fail', 'totp_fail', 'key_fail', 'pin_fail', 'recover_fail', 'gate_fail'].includes(e.e)).length,
+      blocked7: recent.filter((e) => ['login_blocked', 'recover_blocked', 'pin_locked'].includes(e.e)).length,
+    };
+  }
+  const q = quickFor(S.username);
+  const srv = (acct && acct.srv) || {};
+  let backupAt = 0;
+  try { backupAt = parseInt(localStorage.getItem('backupAt'), 10) || 0; } catch { /* storage blocked */ }
+  return {
+    reg: srv.reg, keep: srv.keep, alerts: srv.alerts,
+    devices: devs && Array.isArray(devs.devices) ? devs.devices : null,
+    health: { leaked: hf.leaked.length, weak: hf.weak.length, reused: hf.reused.flat().length, checked: hf.checked },
+    breachAt: saved ? saved.at : 0,
+    sk: !!(S.kdf && S.kdf.sk), totp: acct ? !!acct.totp : S.totp, keys: acct && Array.isArray(acct.keys) ? acct.keys.length : (S.keys || []).length,
+    backup: acct ? acct.backup : S.backup, recovery: acct ? !!acct.recovery : S.hasRecovery,
+    lockMin: parseInt($('lockMin').value, 10) || 0,
+    pin: !!(q && q.pin), bio: !!(q && q.bio),
+    prot: live().filter((it) => it.prot).length,
+    kdf: S.kdf, https: location.protocol === 'https:',
+    log: logFacts, versions: hist && Array.isArray(hist.versions) ? hist.versions.length : null, backupAt,
+  };
+}
+function postureSummary(p) {
+  $('postScore').textContent = p.score + '%';
+  $('postScore').className = 'post-score ' + (p.fail ? 'bad' : p.warn ? 'mid' : 'good');
+  $('postLine').textContent = `${p.pass} of ${p.scored} controls in place` + (p.warn ? `, ${p.warn} partly` : '') + (p.fail ? `, ${p.fail} not in place` : '') + '.';
+}
+async function refreshPosture() {
+  if (!S.encKey) return;
+  $('postLine').textContent = 'Checking your controls.';
+  const facts = await gatherPosture();
+  if (!facts || !S.encKey) return;
+  posture = core.assessPosture(facts);
+  postureSummary(posture);
+  if ($('postureDlg').open) renderPosture();
+}
+function goFix(id) {
+  $('postureDlg').close();
+  const el = $(id);
+  if (!el) return;
+  const inHealth = !!el.closest('#view-health');
+  showView(inHealth ? 'health' : 'settings');
+  if (!inHealth) { loadLog(); loadDevices(); loadHistory(); loadAccountInfo(); }
+  const fold = el.closest('details');
+  if (fold) fold.open = true;
+  setTimeout(() => (fold || el).scrollIntoView({ block: 'start', behavior: 'smooth' }), 60);
+}
+function postureRow(c) {
+  const row = document.createElement('div');
+  row.className = 'post-row';
+  const dot = document.createElement('span');
+  dot.className = 'post-dot ' + c.status;
+  dot.setAttribute('role', 'img');
+  dot.setAttribute('aria-label', core.POSTURE_STATUS[c.status]);
+  const text = document.createElement('div');
+  text.className = 'post-text';
+  const title = document.createElement('strong');
+  title.textContent = c.title;
+  const ev = document.createElement('p');
+  ev.className = 'muted';
+  ev.textContent = c.evidence;
+  const ref = document.createElement('p');
+  ref.className = 'post-ref';
+  ref.textContent = `${c.id} · ${c.ref} · ${core.POSTURE_STATUS[c.status]}`;
+  text.append(title, ev, ref);
+  row.append(dot, text);
+  if (c.fix && ['warn', 'fail'].includes(c.status)) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn small';
+    b.textContent = 'Fix';
+    b.setAttribute('aria-label', 'Fix: ' + c.title);
+    b.addEventListener('click', () => goFix(c.fix));
+    row.append(b);
+  }
+  return row;
+}
+function renderPosture() {
+  if (!posture) return;
+  $('postDlgScore').textContent = `${posture.score}%`;
+  $('postDlgLine').textContent = $('postLine').textContent;
+  const frag = document.createDocumentFragment();
+  if (posture.next.length) {
+    const h = document.createElement('h3');
+    h.textContent = 'Fix next';
+    frag.append(h);
+    for (const c of posture.next.slice(0, 3)) frag.append(postureRow(c));
+  }
+  for (const [fn, name] of Object.entries(core.CSF)) {
+    const rows = posture.controls.filter((c) => c.fn === fn);
+    if (!rows.length) continue;
+    const h = document.createElement('h3');
+    h.textContent = name;
+    frag.append(h);
+    for (const c of rows) frag.append(postureRow(c));
+  }
+  $('postList').replaceChildren(frag);
+}
+$('postOpen').addEventListener('click', async () => {
+  if (!posture) await refreshPosture();
+  if (!posture) return;
+  renderPosture();
+  $('postureDlg').showModal();
+  $('postureDlg').scrollTop = 0;
+});
+$('postClose').addEventListener('click', () => $('postureDlg').close());
+$('postAgain').addEventListener('click', refreshPosture);
+$('postMd').addEventListener('click', () => {
+  if (!posture) return;
+  download(`vault-security-posture-${logStamp()}.md`, core.postureReport(posture, { account: S.username, now: Date.now(), build: BUILD }), 'text/markdown');
+});
+$('postCsv').addEventListener('click', () => {
+  if (!posture) return;
+  const rows = posture.controls.map((c) => [c.id, core.CSF[c.fn], c.ref, c.title, core.POSTURE_STATUS[c.status], c.evidence].map(csvCell).join(','));
+  download(`vault-security-posture-${logStamp()}.csv`, ['"control","function","nist_csf","title","status","evidence"', ...rows].join('\r\n') + '\r\n', 'text/csv');
+});
+
 /* ---------- Settings ---------- */
 
 $('lockMin').value = String(parseInt(localStorage.getItem('lockMin'), 10) || 5);
@@ -2171,6 +2314,7 @@ $('exportBtn').addEventListener('click', async () => {
   a.download = `vault-backup-${new Date().toISOString().slice(0, 10)}.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  try { localStorage.setItem('backupAt', String(Date.now())); } catch { /* storage blocked */ }
   toast('Encrypted backup downloaded');
 });
 

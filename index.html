@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="vault-build" content="30">
+<meta name="vault-build" content="31">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://api.pwnedpasswords.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
@@ -160,6 +160,15 @@
     </section>
 
     <section id="view-health" class="view" hidden>
+      <h2>Security posture</h2>
+      <div class="card post-card">
+        <div class="post-head">
+          <span id="postScore" class="post-score"></span>
+          <p id="postLine" class="muted"></p>
+        </div>
+        <p class="muted">A check of your account's security controls, from live settings: sign-in, devices, logging, recovery. Grouped the way the NIST Cybersecurity Framework groups them.</p>
+        <button id="postOpen" class="btn primary" type="button">Review controls</button>
+      </div>
       <h2>Password health</h2>
       <div class="card">
         <p class="muted">Reused, weak and old passwords are found on this device as you go. The breach check compares every saved password against known leaks. Only the first 5 characters of each password's hash are sent, so the passwords never leave this device.</p>
@@ -486,6 +495,22 @@
 </dialog>
 
 <!-- Recently deleted -->
+<dialog id="postureDlg" class="dlg">
+  <h2>Security posture</h2>
+  <p class="post-top"><strong id="postDlgScore"></strong> <span id="postDlgLine" class="muted"></span></p>
+  <p class="muted small">A self-assessment by the app from live settings, filed under NIST CSF 2.0. It is not an independent audit.</p>
+  <div id="postList"></div>
+  <div class="row wrap post-export">
+    <button id="postMd" class="btn small" type="button">Export report (Markdown)</button>
+    <button id="postCsv" class="btn small" type="button">Export as spreadsheet (CSV)</button>
+  </div>
+  <div class="row end">
+    <button id="postAgain" class="btn" type="button">Check again</button>
+    <span class="grow"></span>
+    <button id="postClose" class="btn primary" type="button">Done</button>
+  </div>
+</dialog>
+
 <dialog id="gateDlg" class="dlg">
   <form id="gateForm" method="dialog" autocomplete="off" novalidate>
     <h2>Protected entry</h2>
