@@ -8,7 +8,7 @@ const API = 'api/index.php';
 // The page and this script are published together. Right after an update a browser can hold one of them from
 // before; the missing parts would then stop the app from starting. When they do not match, fetch fresh copies
 // and reload, once.
-const BUILD = '34';
+const BUILD = '35';
 {
   const page = document.querySelector('meta[name="vault-build"]');
   let tried = false;
@@ -1762,7 +1762,7 @@ function postureRow(c) {
   const text = document.createElement('div');
   text.className = 'post-text';
   const title = document.createElement('strong');
-  title.textContent = c.title;
+  title.textContent = c.shown;
   const ev = document.createElement('p');
   ev.className = 'muted';
   ev.textContent = c.evidence;
@@ -1777,7 +1777,7 @@ function postureRow(c) {
     b.className = 'btn small';
     const list = c.fix.startsWith('hg');
     b.textContent = list ? 'Show' : 'Fix';
-    b.setAttribute('aria-label', (list ? 'Show the entries: ' : 'Fix: ') + c.title);
+    b.setAttribute('aria-label', (list ? 'Show the entries: ' : 'Fix: ') + c.shown);
     b.addEventListener('click', () => goFix(c.fix));
     row.append(b);
   }

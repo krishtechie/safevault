@@ -816,3 +816,22 @@ test('posture buttons point at the list that shows the entries, not just the che
   assert.equal(fixOf({ health: { leaked: 0, weak: 2, reused: 0, checked: 40 } }, 'ID-3').fix, 'hgWeak');
   assert.equal(fixOf({ prot: 0 }, 'PR-5').fix, 'vault');
 });
+
+test('a control shows its goal when met and the finding when not, so the heading never contradicts the status', () => {
+  const ok = core.assessPosture(strongFacts(), NOW);
+  for (const c of ok.controls) assert.equal(c.shown, c.title, c.id);
+  const bad = core.assessPosture({ ...strongFacts(), reg: true, alerts: false, sk: false, totp: false, keys: 0, backup: 0, recovery: false, prot: 0, lockMin: 0, https: false,
+    versions: 0, backupAt: 0, breachAt: NOW - 45 * DAYMS, kdf: { alg: 'argon2id', m: 19456, t: 2 },
+    health: { leaked: 2, weak: 1, reused: 2, checked: 40 }, log: { state: 'broken', at: 3, checked: 9, failed7: 5, blocked7: 2 } }, NOW);
+  for (const c of bad.controls.filter((x) => ['warn', 'fail'].includes(x.status))) {
+    assert.notEqual(c.shown, c.title, c.id);
+    assert.ok(typeof c.shown === 'string' && c.shown.length > 5, c.id);
+  }
+  const shown = (p, id) => p.controls.find((c) => c.id === id).shown;
+  assert.equal(shown(bad, 'ID-2'), 'Leaked passwords are in use');
+  assert.equal(shown(core.assessPosture({ ...strongFacts(), breachAt: 0 }, NOW), 'ID-2'), 'Breach check not run yet');
+  assert.equal(shown(core.assessPosture({ ...strongFacts(), backup: 2 }, NOW), 'RS-2'), 'Few backup codes left');
+  assert.equal(shown(core.assessPosture({ ...strongFacts(), keys: 0 }, NOW), 'PR-3'), 'No security key is set up');
+  // the exported report keeps the goal wording next to the status
+  assert.ok(core.postureReport(bad, { account: 'a', now: NOW, build: '35' }).includes('| ID-2 No saved password is known to be leaked | ID.RA | Not in place |'));
+});

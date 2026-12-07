@@ -853,6 +853,28 @@ export const CSF = { GV: 'Govern', ID: 'Identify', PR: 'Protect', DE: 'Detect', 
 export const POSTURE_STATUS = { pass: 'In place', warn: 'Partly', fail: 'Not in place', builtin: 'Built in', manual: 'Check by hand', unknown: 'Not read', na: 'Not applicable' };
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 
+const POSTURE_ISSUE = {
+  'GV-1': 'Account sign-up is still open',
+  'ID-1': 'Some devices have not been used for 90 days',
+  'ID-2': { fail: 'Leaked passwords are in use', warn: 'Breach check not run yet' },
+  'ID-3': 'Weak or reused passwords are in use',
+  'PR-1': 'Secret key is off',
+  'PR-2': 'Two-factor sign-in is off',
+  'PR-3': { fail: 'No second step at sign-in', warn: 'No security key is set up' },
+  'PR-4': 'Auto-lock is slow or off',
+  'PR-5': 'No entry is marked protected',
+  'PR-6': 'Encryption settings are below the current default',
+  'PR-7': 'The connection is not encrypted',
+  'DE-1': { fail: 'The access log does not match', warn: 'The access log has no fingerprints yet' },
+  'DE-2': 'Security changes are not emailed',
+  'DE-3': 'Breach check is overdue',
+  'DE-4': 'Sign-ins were blocked in the last 7 days',
+  'RS-2': { fail: 'No backup codes left', warn: 'Few backup codes left' },
+  'RC-1': 'No recovery key',
+  'RC-2': 'No earlier version kept yet',
+  'RC-3': 'No recent backup download',
+};
+
 export function assessPosture(f, now = Date.now()) {
   const DAY = 86400000;
   const out = [];
@@ -935,6 +957,12 @@ export function assessPosture(f, now = Date.now()) {
   add('RC-3', 'RC.RP', 'An encrypted backup was downloaded recently', oldBackup ? 'warn' : 'pass',
     f.backupAt ? `Last downloaded on this device ${days(f.backupAt) === 0 ? 'today' : plural(days(f.backupAt), 'day') + ' ago'}.` + (oldBackup ? ' Download a fresh one.' : '') : 'No backup has been downloaded on this device.', 'exportBtn');
 
+  // `title` states the goal ("No saved password is known to be leaked"), which reads as a contradiction beside a
+  // failing status. `shown` is what the app displays: the goal when it is met, the finding when it is not.
+  for (const c of out) {
+    const issue = POSTURE_ISSUE[c.id];
+    c.shown = ['warn', 'fail'].includes(c.status) && issue ? (typeof issue === 'string' ? issue : issue[c.status]) : c.title;
+  }
   const scored = out.filter((c) => ['pass', 'warn', 'fail'].includes(c.status));
   const count = (s) => out.filter((c) => c.status === s).length;
   const score = scored.length ? Math.round(100 * (count('pass') + 0.5 * count('warn')) / scored.length) : 0;
