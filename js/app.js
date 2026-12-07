@@ -8,7 +8,7 @@ const API = 'api/index.php';
 // The page and this script are published together. Right after an update a browser can hold one of them from
 // before; the missing parts would then stop the app from starting. When they do not match, fetch fresh copies
 // and reload, once.
-const BUILD = '32';
+const BUILD = '33';
 {
   const page = document.querySelector('meta[name="vault-build"]');
   let tried = false;
@@ -1638,7 +1638,7 @@ function refreshHealth() {
   const old = f.old.map((it) => [it, 'changed ' + ago(it.pwAt),
     `This password was last changed ${ago(it.pwAt)}. Age alone is not a fault, so there is no rush if it is strong and used only here. Change it if the account matters a lot or the site has had a breach.`]);
   const groups = [];
-  if (saved) groups.push(healthGroup('Found in data breaches', 'bad', 'These exact passwords are in leaked password lists. Change them first, on every site where you use them.', leaked));
+  if (saved) groups.push(healthGroup('Leaked passwords', 'bad', 'These entries use a password that appears in leaked password lists. This checks passwords only, not your email or username, and does not mean these accounts were broken into. Change them first, on every site where you use them.', leaked));
   groups.push(
     healthGroup('Reused', 'warn', 'The same password protects more than one account. Give each account its own.', reused),
     healthGroup('Weak', 'warn', 'Short or simple passwords that are quick to guess.', weak),
