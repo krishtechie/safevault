@@ -877,10 +877,10 @@ export function assessPosture(f, now = Date.now()) {
   }
   const h = f.health || { leaked: 0, weak: 0, reused: 0, checked: 0 };
   add('ID-2', 'ID.RA', 'No saved password is known to be leaked', h.leaked ? 'fail' : (f.breachAt ? 'pass' : 'warn'),
-    h.leaked ? `${plural(h.leaked, 'password')} found in known leaks. Change ${h.leaked === 1 ? 'it' : 'them'}.`
-      : (f.breachAt ? `None of ${plural(h.checked, 'password')} was found in known leaks at the last check.` : 'The breach check has not been run on this device.'), 'healthBtn');
+    h.leaked ? `${plural(h.leaked, 'entry', 'entries')} ${h.leaked === 1 ? 'uses' : 'use'} a password found in known leaks.`
+      : (f.breachAt ? `None of ${plural(h.checked, 'password')} was found in known leaks at the last check.` : 'The breach check has not been run on this device.'), h.leaked ? 'hgLeaked' : 'healthBtn');
   add('ID-3', 'ID.RA', 'No weak or reused passwords', h.weak || h.reused ? 'warn' : 'pass',
-    h.weak || h.reused ? `${plural(h.weak, 'weak password')}, ${h.reused} reused, out of ${h.checked}.` : `All ${plural(h.checked, 'password')} are strong and unique.`, 'healthBtn');
+    h.weak || h.reused ? `${plural(h.weak, 'weak password')}, ${h.reused} reused, out of ${h.checked}.` : `All ${plural(h.checked, 'password')} are strong and unique.`, h.reused ? 'hgReused' : 'hgWeak');
 
   // Protect
   add('PR-1', 'PR.AA', 'Secret key is on', f.sk ? 'pass' : 'fail',
@@ -894,7 +894,7 @@ export function assessPosture(f, now = Date.now()) {
   add('PR-4', 'PR.AA', 'The app locks itself when left alone', slow ? 'warn' : 'pass',
     f.lockMin > 0 ? `This device locks after ${plural(f.lockMin, 'minute')} without use.` + (slow ? ' 15 minutes or less is safer.' : '') : 'Auto-lock is off on this device.', 'lockMin');
   add('PR-5', 'PR.AA', 'Sensitive entries ask again before opening', f.prot > 0 ? 'pass' : 'warn',
-    f.prot > 0 ? `${plural(f.prot, 'entry', 'entries')} marked protected.` : 'No entry is marked protected. Mark your bank and main email.');
+    f.prot > 0 ? `${plural(f.prot, 'entry', 'entries')} marked protected.` : 'No entry is marked protected. Mark your bank and main email.', 'vault');
   const k = f.kdf || {};
   const strong = k.alg === 'argon2id' && k.m >= 65536 && k.t >= 3;
   add('PR-6', 'PR.DS', 'The vault is encrypted with current settings', strong ? 'pass' : 'warn',

@@ -777,7 +777,7 @@ test('the score is half credit for partly, none for not in place, and failures c
   assert.deepEqual([p.fail, p.warn], [2, 2]);
   assert.equal(p.score, Math.round(100 * (p.pass + 1) / p.scored));
   assert.deepEqual(p.next.map((c) => c.status), ['fail', 'fail', 'warn', 'warn']);
-  assert.ok(p.next.every((c) => c.fix || c.id === 'PR-5'));
+  assert.ok(p.next.every((c) => c.fix));
 });
 
 test('the report is a readable document with one table per function and no broken table cells', () => {
@@ -803,4 +803,16 @@ test('simple symbols: only the six symbols most sites accept, every chosen kind 
   assert.match(core.generatePassword({ length: 12, simple: true, symbols: false }).value, /^[A-Za-z0-9]{12}$/);
   const wide = new Set(); for (let i = 0; i < 300; i++) for (const ch of core.generatePassword({ length: 30 }).value) wide.add(ch);
   assert.ok(wide.has(']') || wide.has('/') || wide.has('{'), 'the full set is still used when simple is off');
+});
+
+test('posture buttons point at the list that shows the entries, not just the check button', () => {
+  const fixOf = (change, id) => core.assessPosture({ ...strongFacts(), ...change }, NOW).controls.find((c) => c.id === id);
+  const leaked = fixOf({ health: { leaked: 3, weak: 0, reused: 0, checked: 40 } }, 'ID-2');
+  assert.equal(leaked.fix, 'hgLeaked');
+  assert.equal(leaked.evidence, '3 entries use a password found in known leaks.');
+  assert.equal(fixOf({ health: { leaked: 1, weak: 0, reused: 0, checked: 40 } }, 'ID-2').evidence, '1 entry uses a password found in known leaks.');
+  assert.equal(fixOf({ breachAt: 0 }, 'ID-2').fix, 'healthBtn');
+  assert.equal(fixOf({ health: { leaked: 0, weak: 2, reused: 4, checked: 40 } }, 'ID-3').fix, 'hgReused');
+  assert.equal(fixOf({ health: { leaked: 0, weak: 2, reused: 0, checked: 40 } }, 'ID-3').fix, 'hgWeak');
+  assert.equal(fixOf({ prot: 0 }, 'PR-5').fix, 'vault');
 });

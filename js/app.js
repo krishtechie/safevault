@@ -8,7 +8,7 @@ const API = 'api/index.php';
 // The page and this script are published together. Right after an update a browser can hold one of them from
 // before; the missing parts would then stop the app from starting. When they do not match, fetch fresh copies
 // and reload, once.
-const BUILD = '33';
+const BUILD = '34';
 {
   const page = document.querySelector('meta[name="vault-build"]');
   let tried = false;
@@ -1554,9 +1554,10 @@ $('genCopy').addEventListener('click', () => copy($('genOut').textContent, 'Pass
 
 /* ---------- Health check ---------- */
 
-function healthGroup(title, tone, note, rows) {
+function healthGroup(title, tone, note, rows, id) {
   const card = document.createElement('div');
   card.className = 'card h-group';
+  card.id = id;
   const h = document.createElement('h3');
   h.textContent = title + ' ';
   const b = document.createElement('span');
@@ -1638,11 +1639,11 @@ function refreshHealth() {
   const old = f.old.map((it) => [it, 'changed ' + ago(it.pwAt),
     `This password was last changed ${ago(it.pwAt)}. Age alone is not a fault, so there is no rush if it is strong and used only here. Change it if the account matters a lot or the site has had a breach.`]);
   const groups = [];
-  if (saved) groups.push(healthGroup('Leaked passwords', 'bad', 'These entries use a password that appears in leaked password lists. This checks passwords only, not your email or username, and does not mean these accounts were broken into. Change them first, on every site where you use them.', leaked));
+  if (saved) groups.push(healthGroup('Leaked passwords', 'bad', 'These entries use a password that appears in leaked password lists. This checks passwords only, not your email or username, and does not mean these accounts were broken into. Change them first, on every site where you use them.', leaked, 'hgLeaked'));
   groups.push(
-    healthGroup('Reused', 'warn', 'The same password protects more than one account. Give each account its own.', reused),
-    healthGroup('Weak', 'warn', 'Short or simple passwords that are quick to guess.', weak),
-    healthGroup('Older than a year', 'warn', 'Passwords not changed for over a year. Imported entries are not listed until their password is changed here, because their age is unknown.', old),
+    healthGroup('Reused', 'warn', 'The same password protects more than one account. Give each account its own.', reused, 'hgReused'),
+    healthGroup('Weak', 'warn', 'Short or simple passwords that are quick to guess.', weak, 'hgWeak'),
+    healthGroup('Older than a year', 'warn', 'Passwords not changed for over a year. Imported entries are not listed until their password is changed here, because their age is unknown.', old, 'hgOld'),
   );
   $('healthOut').replaceChildren(...groups);
 }
@@ -1740,8 +1741,10 @@ async function refreshPosture() {
 }
 function goFix(id) {
   $('postureDlg').close();
-  const el = $(id);
-  if (!el) return;
+  if (id === 'vault') { showView('vault'); toast('Open an entry, tap Edit and turn on Protected'); return; }
+  // The lists of leaked, reused and weak entries are only drawn while the Health page is showing.
+  if (id.startsWith('hg')) { showView('health'); refreshHealth(); }
+  const el = $(id) || $('healthBtn');
   const inHealth = !!el.closest('#view-health');
   showView(inHealth ? 'health' : 'settings');
   if (!inHealth) { loadLog(); loadDevices(); loadHistory(); loadAccountInfo(); }
@@ -1772,8 +1775,9 @@ function postureRow(c) {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'btn small';
-    b.textContent = 'Fix';
-    b.setAttribute('aria-label', 'Fix: ' + c.title);
+    const list = c.fix.startsWith('hg');
+    b.textContent = list ? 'Show' : 'Fix';
+    b.setAttribute('aria-label', (list ? 'Show the entries: ' : 'Fix: ') + c.title);
     b.addEventListener('click', () => goFix(c.fix));
     row.append(b);
   }
