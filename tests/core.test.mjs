@@ -122,7 +122,7 @@ test('generator honours options and randomInt is in range and roughly uniform', 
   for (let i = 0; i < 300; i++) {
     const { value, bits } = core.generatePassword({ length: 20 });
     assert.equal(value.length, 20); assert.ok(bits >= 125);
-    for (const set of Object.values(core.CHARSETS)) assert.ok([...value].some((c) => set.includes(c)));
+    for (const set of ['lower', 'upper', 'digits', 'symbols'].map((k) => core.CHARSETS[k])) assert.ok([...value].some((c) => set.includes(c)));
   }
   assert.match(core.generatePassword({ length: 16, upper: false, symbols: false, lower: false }).value, /^[0-9]{16}$/);
   const p = core.generatePassphrase({ words: 6 });
@@ -791,4 +791,16 @@ test('the report is a readable document with one table per function and no broke
   assert.equal(rows.length, p.controls.length);
   for (const r of rows) assert.equal(r.split('|').length, 6, r);
   assert.ok(rows.some((r) => r.includes('PR-1 Secret key is on | PR.AA | Not in place |')));
+});
+
+test('simple symbols: only the six symbols most sites accept, every chosen kind still present', () => {
+  for (let i = 0; i < 300; i++) {
+    const { value, bits } = core.generatePassword({ length: 14, simple: true });
+    assert.match(value, /^[A-Za-z0-9!@#$&*]{14}$/);
+    assert.ok(/[a-z]/.test(value) && /[A-Z]/.test(value) && /[0-9]/.test(value) && /[!@#$&*]/.test(value), value);
+    assert.equal(bits, Math.round(14 * Math.log2(68)));
+  }
+  assert.match(core.generatePassword({ length: 12, simple: true, symbols: false }).value, /^[A-Za-z0-9]{12}$/);
+  const wide = new Set(); for (let i = 0; i < 300; i++) for (const ch of core.generatePassword({ length: 30 }).value) wide.add(ch);
+  assert.ok(wide.has(']') || wide.has('/') || wide.has('{'), 'the full set is still used when simple is off');
 });

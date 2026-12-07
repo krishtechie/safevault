@@ -479,14 +479,16 @@ export const CHARSETS = Object.freeze({
   upper: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
   digits: '0123456789',
   symbols: '!@#$%^&*()-_=+[]{};:,.?/',
+  // The few symbols nearly every site accepts. Many sign-up forms reject brackets, slashes and the like.
+  simple: '!@#$&*',
 });
 
-export function generatePassword({ length = 20, lower = true, upper = true, digits = true, symbols = true } = {}) {
+export function generatePassword({ length = 20, lower = true, upper = true, digits = true, symbols = true, simple = false } = {}) {
   const sets = [];
   if (lower) sets.push(CHARSETS.lower);
   if (upper) sets.push(CHARSETS.upper);
   if (digits) sets.push(CHARSETS.digits);
-  if (symbols) sets.push(CHARSETS.symbols);
+  if (symbols) sets.push(simple ? CHARSETS.simple : CHARSETS.symbols);
   if (!sets.length) sets.push(CHARSETS.lower);
   length = Math.max(sets.length, Math.min(128, length | 0));
   const pool = sets.join('');

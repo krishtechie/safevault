@@ -8,7 +8,7 @@ const API = 'api/index.php';
 // The page and this script are published together. Right after an update a browser can hold one of them from
 // before; the missing parts would then stop the app from starting. When they do not match, fetch fresh copies
 // and reload, once.
-const BUILD = '31';
+const BUILD = '32';
 {
   const page = document.querySelector('meta[name="vault-build"]');
   let tried = false;
@@ -1525,11 +1525,12 @@ function currentGenerated() {
   return genMode === 'random'
     ? core.generatePassword({
       length: +$('gLen').value, lower: $('gLower').checked, upper: $('gUpper').checked,
-      digits: $('gDigits').checked, symbols: $('gSymbols').checked,
+      digits: $('gDigits').checked, symbols: $('gSymbols').checked, simple: $('gSimple').checked,
     })
     : core.generatePassphrase({ words: +$('gWords').value, capitalize: $('gCap').checked, number: $('gNum').checked });
 }
 function regenerate() {
+  $('gSimple').disabled = !$('gSymbols').checked;
   $('lenVal').textContent = $('gLen').value;
   $('wordsVal').textContent = $('gWords').value;
   const g = currentGenerated();
@@ -1547,7 +1548,7 @@ function setMode(mode) {
 }
 $('modeRandom').addEventListener('click', () => setMode('random'));
 $('modeWords').addEventListener('click', () => setMode('words'));
-for (const id of ['gLen', 'gLower', 'gUpper', 'gDigits', 'gSymbols', 'gWords', 'gCap', 'gNum']) $(id).addEventListener('input', regenerate);
+for (const id of ['gLen', 'gLower', 'gUpper', 'gDigits', 'gSymbols', 'gSimple', 'gWords', 'gCap', 'gNum']) $(id).addEventListener('input', regenerate);
 $('genNew').addEventListener('click', regenerate);
 $('genCopy').addEventListener('click', () => copy($('genOut').textContent, 'Password copied'));
 
