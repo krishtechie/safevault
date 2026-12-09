@@ -131,6 +131,37 @@ function write_json(string $file, array $data): void {
     }
     @chmod($file, 0600);
 }
+// Downloads the breach catalogue and keeps only what the app uses. Returns null when it cannot be fetched or does not
+// look like the catalogue. Entries that name no website, spam lists, fabricated or retired breaches are left out.
+function fetch_breaches(string $url): ?array {
+    $raw = false;
+    if (function_exists('curl_init')) {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_CONNECTTIMEOUT => 6, CURLOPT_TIMEOUT => 20, CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_USERAGENT => 'Vault-self-hosted-password-manager', CURLOPT_HTTPHEADER => ['Accept: application/json'], CURLOPT_PROTOCOLS => CURLPROTO_HTTPS | CURLPROTO_HTTP]);
+        $raw = curl_exec($ch);
+        if (curl_getinfo($ch, CURLINFO_HTTP_CODE) !== 200) $raw = false;
+        curl_close($ch);
+    } elseif (ini_get('allow_url_fopen')) {
+        $raw = @file_get_contents($url, false, stream_context_create(['http' => ['timeout' => 20, 'header' => "User-Agent: Vault-self-hosted-password-manager\r\nAccept: application/json\r\n"]]));
+    }
+    if (!is_string($raw) || $raw === '' || strlen($raw) > 30 * 1024 * 1024) return null;
+    $all = json_decode($raw, true);
+    if (!is_array($all) || !array_is_list($all)) return null;
+    $list = [];
+    foreach ($all as $b) {
+        if (!is_array($b)) continue;
+        $domain = strtolower(trim((string)($b['Domain'] ?? '')));
+        $date = (string)($b['BreachDate'] ?? '');
+        if ($domain === '' || !preg_match('/^[a-z0-9.-]{3,100}$/', $domain) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) continue;
+        if (!empty($b['IsSpamList']) || !empty($b['IsFabricated']) || !empty($b['IsRetired'])) continue;
+        $classes = array_values(array_filter(is_array($b['DataClasses'] ?? null) ? $b['DataClasses'] : [], fn($c) => is_string($c) && strlen($c) <= 60));
+        $list[] = ['n' => substr((string)($b['Name'] ?? ''), 0, 100), 't' => substr((string)($b['Title'] ?? $b['Name'] ?? ''), 0, 100), 'd' => $domain, 'b' => $date,
+            'pw' => in_array('Passwords', $classes, true), 'dc' => array_slice($classes, 0, 12), 'c' => (int)($b['PwnCount'] ?? 0), 'v' => !empty($b['IsVerified'])];
+        if (count($list) >= 5000) break;
+    }
+    return count($list) ? $list : null;
+}
 function with_lock(string $lockFile, callable $fn): mixed {
     $h = fopen($lockFile, 'c');
     if (!$h || !flock($h, LOCK_EX)) fail(500, 'lock_failed');
@@ -1106,6 +1137,31 @@ case 'POST logout': {
     $_SESSION = [];
     session_destroy();
     out(200, ['ok' => true]);
+}
+
+case 'GET breaches': {
+    // The public catalogue of breached sites from Have I Been Pwned (CC BY 4.0). The server fetches it, never the browser,
+    // so that service only ever sees this server asking for the whole list: nothing about the person or their vault.
+    // Kept for a day. If a refresh fails the last good copy is served and marked stale.
+    require_user();
+    $src = $cfg['breach_list_url'] ?? 'https://haveibeenpwned.com/api/v3/breaches';
+    if (!is_string($src) || !preg_match('#^https?://#', $src)) out(200, ['off' => true]);
+    $file = $dataDir . '/breaches.json';
+    $now = time();
+    $c = read_json($file);
+    $due = !$c || $now - (int)($c['at'] ?? 0) >= 86400;
+    if ($due && $now - (int)($c['tried'] ?? 0) >= 600) {
+        $c = with_lock($dataDir . '/breaches.lock', function () use ($file, $src, $now) {
+            $c = read_json($file);
+            if ($c && ($now - (int)($c['at'] ?? 0) < 86400 || $now - (int)($c['tried'] ?? 0) < 600)) return $c;
+            $list = fetch_breaches($src);
+            $c = $list === null ? ['at' => (int)($c['at'] ?? 0), 'tried' => $now, 'list' => $c['list'] ?? []] : ['at' => $now, 'tried' => $now, 'list' => $list];
+            write_json($file, $c);
+            return $c;
+        });
+    }
+    if (empty($c['list'])) fail(502, 'breach_list_unavailable');
+    out(200, ['at' => (int)$c['at'], 'stale' => $now - (int)$c['at'] >= 2 * 86400, 'breaches' => $c['list']]);
 }
 
 case 'GET account': {

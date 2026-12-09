@@ -8,7 +8,7 @@ const API = 'api/index.php';
 // The page and this script are published together. Right after an update a browser can hold one of them from
 // before; the missing parts would then stop the app from starting. When they do not match, fetch fresh copies
 // and reload, once.
-const BUILD = '35';
+const BUILD = '36';
 {
   const page = document.querySelector('meta[name="vault-build"]');
   let tried = false;
@@ -962,7 +962,7 @@ function showView(name) {
   if (name === 'vault' && wideScreen() && !$('itemDlg').open) setTimeout(() => $('search').focus(), 0);
   for (const t of document.querySelectorAll('.tab')) t.classList.toggle('active', t.dataset.view === name);
 }
-for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => { showView(t.dataset.view); if (t.dataset.view === 'health') refreshPosture(); if (t.dataset.view === 'settings') { loadLog(); loadDevices(); loadAccountInfo(); } if (t.dataset.view === 'health') refreshHealth(); });
+for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => { showView(t.dataset.view); if (t.dataset.view === 'health') { loadSites(); refreshPosture(); } if (t.dataset.view === 'settings') { loadLog(); loadDevices(); loadAccountInfo(); } if (t.dataset.view === 'health') refreshHealth(); });
 
 const live = () => S.items.filter((it) => !it.deleted && !it.trashedAt);
 const trashed = () => S.items.filter((it) => !it.deleted && it.trashedAt).sort((a, b) => b.trashedAt - a.trashedAt);
@@ -1554,6 +1554,60 @@ $('genCopy').addEventListener('click', () => copy($('genOut').textContent, 'Pass
 
 /* ---------- Health check ---------- */
 
+// The public list of breached websites, fetched and cached by the server. Compared with the saved websites on this device.
+const sites = { state: 'none', at: 0, stale: false, list: [], asked: 0 };
+async function loadSites() {
+  if (!S.encKey || sites.state === 'loading' || sites.state === 'off') return;
+  if (Date.now() - sites.asked < (sites.state === 'ok' ? 6 * 3600000 : 60000)) return;
+  sites.asked = Date.now();
+  const had = sites.state === 'ok';
+  if (!had) sites.state = 'loading';
+  try {
+    const r = await authed(() => api('breaches'));
+    if (r.off) sites.state = 'off';
+    else Object.assign(sites, { state: 'ok', at: r.at * 1000, stale: !!r.stale, list: Array.isArray(r.breaches) ? r.breaches : [] });
+  } catch {
+    if (!had) sites.state = 'fail';
+  }
+  if (!S.encKey) return;
+  refreshHealth();
+  if (!$('view-health').hidden) refreshPosture();
+}
+function sitesGroup(matches) {
+  if (sites.state === 'off') return null;
+  const open = matches.filter((m) => m.level !== 'info');
+  const rows = [];
+  for (const g of core.sitesByAccount(matches)) {
+    rows.push([null, `${g.account || 'No username saved'} · ${g.rows.length}`]);
+    for (const m of g.rows) {
+      const h = m.hits[0];
+      const when = core.breachMonth(h.date);
+      const what = h.classes.slice(0, 4).join(', ').toLowerCase() || 'passwords';
+      rows.push([m.it, `${h.name} breach, ${when} · ${m.level === 'high' ? 'your password is older' : 'password age unknown'}`,
+        `${h.name} had a breach in ${when} that exposed ${what}. ` + (m.level === 'high'
+          ? 'The password saved here was set before that, so it may be in the stolen data. Change it on the site, then save the new one here.'
+          : 'This entry was imported, so Vault does not know when its password was set. If you have not changed it since the breach, change it now.')
+        + ' This does not confirm that your own account was in the breach.', true]);
+    }
+  }
+  const card = healthGroup('Breached sites', 'bad',
+    'These sites have had a known breach that exposed passwords, and the password saved here is older than the breach or its age is unknown. Grouped by the email you sign in with. It does not confirm your own account was affected.', rows, 'hgSites');
+  const foot = document.createElement('p');
+  foot.className = 'h-note h-foot';
+  const done = matches.length - open.length;
+  const state = sites.state === 'ok'
+    ? (done ? `${done} more ${done === 1 ? 'entry is' : 'entries are'} on a breached site, but the password was changed since or passwords were not exposed. ` : '')
+      + (sites.stale ? 'The list could not be refreshed lately and may be out of date. ' : '')
+    : sites.state === 'fail' ? 'The list of breached sites could not be loaded from the server. It will be tried again shortly. ' : 'Loading the list of breached sites. ';
+  const link = document.createElement('a');
+  link.href = 'https://haveibeenpwned.com/';
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.textContent = 'Have I Been Pwned';
+  foot.append(state + 'Breach data from ', link, '. To check an email address itself, search it there.');
+  card.append(foot);
+  return card;
+}
 function healthGroup(title, tone, note, rows, id) {
   const card = document.createElement('div');
   card.className = 'card h-group';
@@ -1561,8 +1615,9 @@ function healthGroup(title, tone, note, rows, id) {
   const h = document.createElement('h3');
   h.textContent = title + ' ';
   const b = document.createElement('span');
-  b.className = 'badge ' + (rows.length ? tone : 'good');
-  b.textContent = String(rows.length);
+  const n0 = rows.filter((r) => r[0]).length;
+  b.className = 'badge ' + (n0 ? tone : 'good');
+  b.textContent = String(n0);
   h.append(b);
   card.append(h);
   if (rows.length) {
@@ -1571,7 +1626,14 @@ function healthGroup(title, tone, note, rows, id) {
     n.textContent = note;
     card.append(n);
   }
-  for (const [it, detail, why] of rows) {
+  for (const [it, detail, why, noUser] of rows) {
+    if (!it) {
+      const sub = document.createElement('h4');
+      sub.className = 'h-head';
+      sub.textContent = detail;
+      card.append(sub);
+      continue;
+    }
     const row = document.createElement('div');
     row.className = 'h-row';
     const info = document.createElement('div');
@@ -1580,7 +1642,7 @@ function healthGroup(title, tone, note, rows, id) {
     name.className = 'h-name';
     name.textContent = it.title || '(no name)';
     const d = document.createElement('span');
-    d.textContent = [it.username, detail].filter(Boolean).join(' · ');
+    d.textContent = [noUser ? '' : it.username, detail].filter(Boolean).join(' · ');
     info.append(name, d);
     const fix = document.createElement('button');
     fix.type = 'button';
@@ -1638,8 +1700,14 @@ function refreshHealth() {
     'This password is short or simple enough to be guessed quickly. Replace it with a generated one.']);
   const old = f.old.map((it) => [it, 'changed ' + ago(it.pwAt),
     `This password was last changed ${ago(it.pwAt)}. Age alone is not a fault, so there is no rush if it is strong and used only here. Change it if the account matters a lot or the site has had a breach.`]);
+  const matches = sites.state === 'ok' ? core.breachedSites(S.items, sites.list) : [];
+  const first = core.changeFirst(S.items, saved ? saved.r : {}, matches, 10).map((x) => [x.it, x.why.join(' · '),
+    `This entry is near the top of the list because: ${x.why.join(', ')}. Change its password on the site, then save the new one here.`]);
   const groups = [];
+  if (first.length) groups.push(healthGroup('Change first', 'bad', 'Up to ten entries that matter most right now, ranked by what is wrong with them. Start here and the list refills as you go.', first, 'hgFirst'));
   if (saved) groups.push(healthGroup('Leaked passwords', 'bad', 'These entries use a password that appears in leaked password lists. This checks passwords only, not your email or username, and does not mean these accounts were broken into. Change them first, on every site where you use them.', leaked, 'hgLeaked'));
+  const sg = sitesGroup(matches);
+  if (sg) groups.push(sg);
   groups.push(
     healthGroup('Reused', 'warn', 'The same password protects more than one account. Give each account its own.', reused, 'hgReused'),
     healthGroup('Weak', 'warn', 'Short or simple passwords that are quick to guess.', weak, 'hgWeak'),
@@ -1716,6 +1784,7 @@ async function gatherPosture() {
     devices: devs && Array.isArray(devs.devices) ? devs.devices : null,
     health: { leaked: hf.leaked.length, weak: hf.weak.length, reused: hf.reused.flat().length, checked: hf.checked },
     breachAt: saved ? saved.at : 0,
+    sites: sites.state === 'ok' ? (() => { const m = core.breachedSites(S.items, sites.list); return { loaded: true, high: m.filter((x) => x.level === 'high').length, check: m.filter((x) => x.level === 'check').length }; })() : null,
     sk: !!(S.kdf && S.kdf.sk), totp: acct ? !!acct.totp : S.totp, keys: acct && Array.isArray(acct.keys) ? acct.keys.length : (S.keys || []).length,
     backup: acct ? acct.backup : S.backup, recovery: acct ? !!acct.recovery : S.hasRecovery,
     lockMin: parseInt($('lockMin').value, 10) || 0,
@@ -1743,7 +1812,7 @@ function goFix(id) {
   $('postureDlg').close();
   if (id === 'vault') { showView('vault'); toast('Open an entry, tap Edit and turn on Protected'); return; }
   // The lists of leaked, reused and weak entries are only drawn while the Health page is showing.
-  if (id.startsWith('hg')) { showView('health'); refreshHealth(); }
+  if (id.startsWith('hg')) { showView('health'); loadSites(); refreshHealth(); }
   const el = $(id) || $('healthBtn');
   const inHealth = !!el.closest('#view-health');
   showView(inHealth ? 'health' : 'settings');

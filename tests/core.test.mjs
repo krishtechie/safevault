@@ -705,7 +705,7 @@ const strongFacts = () => ({
   reg: false, keep: 2000, alerts: true,
   devices: [{ last: NOW / 1000 - 3600, current: true }, { last: NOW / 1000 - 5 * 86400 }, { last: NOW / 1000 - 400 * 86400, off: 1 }],
   health: { leaked: 0, weak: 0, reused: 0, checked: 40 }, breachAt: NOW - 2 * DAYMS,
-  sk: true, totp: true, keys: 2, backup: 10, recovery: true, lockMin: 5, prot: 3,
+  sites: { loaded: true, high: 0, check: 0 }, sk: true, totp: true, keys: 2, backup: 10, recovery: true, lockMin: 5, prot: 3,
   kdf: { alg: 'argon2id', m: 65536, t: 3, p: 1, sk: 1 }, https: true,
   log: { state: 'ok', checked: 120, head: { n: 120, h: 'x' }, failed7: 1, blocked7: 0 }, versions: 6, backupAt: NOW - 3 * DAYMS,
 });
@@ -734,6 +734,7 @@ test('each weakness moves exactly its own control', () => {
   const cases = [
     ['GV-1', { reg: true }, 'fail'], ['ID-2', { health: { leaked: 2, weak: 0, reused: 0, checked: 40 } }, 'fail'],
     ['ID-2', { breachAt: 0 }, 'warn'], ['ID-3', { health: { leaked: 0, weak: 3, reused: 2, checked: 40 } }, 'warn'],
+    ['ID-4', { sites: { loaded: true, high: 2, check: 5 } }, 'fail'], ['ID-4', { sites: { loaded: true, high: 0, check: 5 } }, 'warn'],
     ['PR-1', { sk: false }, 'fail'], ['PR-3', { keys: 0 }, 'warn'], ['PR-4', { lockMin: 60 }, 'warn'], ['PR-4', { lockMin: 0 }, 'warn'],
     ['PR-5', { prot: 0 }, 'warn'], ['PR-6', { kdf: { alg: 'argon2id', m: 19456, t: 2, p: 1 } }, 'warn'], ['PR-7', { https: false }, 'fail'],
     ['DE-1', { log: { state: 'rewritten', at: 7, checked: 9 } }, 'fail'], ['DE-1', { log: { state: 'empty', checked: 0 } }, 'warn'],
@@ -766,8 +767,8 @@ test('a device not seen for 90 days is flagged, a signed-out one is ignored', ()
 });
 
 test('what could not be read is marked so, never passed or failed, and stays out of the score', () => {
-  const p = core.assessPosture({ ...strongFacts(), reg: undefined, keep: undefined, alerts: undefined, devices: null, log: null, versions: null }, NOW);
-  for (const id of ['GV-1', 'GV-2', 'ID-1', 'DE-1', 'DE-2', 'DE-4', 'RC-2']) assert.equal(statusOf(p, id), 'unknown', id);
+  const p = core.assessPosture({ ...strongFacts(), reg: undefined, keep: undefined, alerts: undefined, devices: null, log: null, versions: null, sites: null }, NOW);
+  for (const id of ['ID-4', 'GV-1', 'GV-2', 'ID-1', 'DE-1', 'DE-2', 'DE-4', 'RC-2']) assert.equal(statusOf(p, id), 'unknown', id);
   assert.equal(p.score, 100);
   assert.ok(p.scored < core.assessPosture(strongFacts(), NOW).scored);
 });
@@ -822,7 +823,7 @@ test('a control shows its goal when met and the finding when not, so the heading
   for (const c of ok.controls) assert.equal(c.shown, c.title, c.id);
   const bad = core.assessPosture({ ...strongFacts(), reg: true, alerts: false, sk: false, totp: false, keys: 0, backup: 0, recovery: false, prot: 0, lockMin: 0, https: false,
     versions: 0, backupAt: 0, breachAt: NOW - 45 * DAYMS, kdf: { alg: 'argon2id', m: 19456, t: 2 },
-    health: { leaked: 2, weak: 1, reused: 2, checked: 40 }, log: { state: 'broken', at: 3, checked: 9, failed7: 5, blocked7: 2 } }, NOW);
+    sites: { loaded: true, high: 1, check: 0 }, health: { leaked: 2, weak: 1, reused: 2, checked: 40 }, log: { state: 'broken', at: 3, checked: 9, failed7: 5, blocked7: 2 } }, NOW);
   for (const c of bad.controls.filter((x) => ['warn', 'fail'].includes(x.status))) {
     assert.notEqual(c.shown, c.title, c.id);
     assert.ok(typeof c.shown === 'string' && c.shown.length > 5, c.id);
@@ -834,4 +835,72 @@ test('a control shows its goal when met and the finding when not, so the heading
   assert.equal(shown(core.assessPosture({ ...strongFacts(), keys: 0 }, NOW), 'PR-3'), 'No security key is set up');
   // the exported report keeps the goal wording next to the status
   assert.ok(core.postureReport(bad, { account: 'a', now: NOW, build: '35' }).includes('| ID-2 No saved password is known to be leaked | ID.RA | Not in place |'));
+});
+
+/* ---------- Breached sites ---------- */
+
+const T = (d) => Date.parse(d + 'T00:00:00Z');
+const CAT = [
+  { n: 'Shopco', t: 'ShopCo', d: 'shopco.com', b: '2023-03-10', pw: true, dc: ['Email addresses', 'Passwords'], c: 5, v: true },
+  { n: 'Shopco2', t: 'ShopCo (2019)', d: 'shopco.com', b: '2019-01-05', pw: true, dc: ['Passwords'], c: 5, v: true },
+  { n: 'Newsy', t: 'Newsy', d: 'newsy.io', b: '2022-06-01', pw: false, dc: ['Email addresses'], c: 5, v: true },
+  { n: 'Adobe', t: 'Adobe', d: 'adobe.com', b: '2013-10-04', pw: true, dc: ['Passwords'], c: 5, v: true },
+];
+const entry = (o) => ({ id: o.title, title: o.title, username: 'me@x.com', password: 'Zq7!vK2#mX9-' + o.title, url: '', updatedAt: 1, ...o });
+
+test('breached sites: matches by saved website or parent domain, and judges the password by its age', () => {
+  const items = [
+    entry({ title: 'Shop old', url: 'https://www.shopco.com/login', pwAt: T('2022-01-01') }),
+    entry({ title: 'Shop new', url: 'https://login.shopco.com/', pwAt: T('2024-01-01') }),
+    entry({ title: 'Shop imported', url: 'https://shopco.com' }),
+    entry({ title: 'News', url: 'https://newsy.io', pwAt: T('2020-01-01') }),
+    entry({ title: 'Adobe' }),
+    entry({ title: 'Unrelated', url: 'https://notshopco.com', pwAt: T('2020-01-01') }),
+    entry({ title: 'Lookalike', url: 'https://shopco.com.evil.net', pwAt: T('2020-01-01') }),
+    entry({ title: 'Trashed', url: 'https://shopco.com', pwAt: T('2020-01-01'), trashedAt: 5 }),
+    entry({ title: 'No password', url: 'https://shopco.com', password: '' }),
+  ];
+  const m = core.breachedSites(items, CAT);
+  const lvl = Object.fromEntries(m.map((x) => [x.it.title, x.level]));
+  assert.deepEqual(lvl, { 'Shop old': 'high', 'Shop imported': 'check', Adobe: 'check', 'Shop new': 'info', News: 'info' });
+  assert.deepEqual(m.map((x) => x.level), ['high', 'check', 'check', 'info', 'info']);
+  const old = m.find((x) => x.it.title === 'Shop old');
+  assert.deepEqual(old.hits.map((h) => [h.name, h.level]), [['ShopCo', 'high'], ['ShopCo (2019)', 'info']]);
+  assert.equal(m.find((x) => x.it.title === 'Shop new').hits.every((h) => h.changed), true);
+  assert.equal(core.breachMonth('2023-03-10'), 'Mar 2023');
+  assert.deepEqual(core.breachedSites(items, null), []);
+  assert.deepEqual(core.breachedSites(items, [{ d: '' }, null, { n: 'x' }]), []);
+  assert.equal(core.siteHost({ url: 'https://WWW.Example.com/a' }), 'example.com');
+});
+
+test('breached sites are grouped by the email they sign in with, most affected first, resolved ones left out', () => {
+  const items = [
+    entry({ title: 'A', url: 'https://shopco.com', username: 'One@x.com' }),
+    entry({ title: 'B', url: 'https://adobe.com', username: 'one@x.com' }),
+    entry({ title: 'C', url: 'https://shopco.com', username: 'two@x.com' }),
+    entry({ title: 'D', url: 'https://shopco.com', username: 'two@x.com', pwAt: T('2025-01-01') }),
+    entry({ title: 'E', url: 'https://adobe.com', username: '' }),
+  ];
+  const g = core.sitesByAccount(core.breachedSites(items, CAT));
+  assert.deepEqual(g.map((x) => [x.account, x.rows.map((r) => r.it.title).sort()]), [['One@x.com', ['A', 'B']], ['', ['E']], ['two@x.com', ['C']]]);
+});
+
+test('change first: ranks by leaked, breached site, reuse and weakness, and lifts protected entries', () => {
+  const items = [
+    entry({ title: 'Leaked bank', password: 'hunter2hunter2', prot: true }),
+    entry({ title: 'Leaked forum', password: 'hunter2hunter2' }),
+    entry({ title: 'Breached shop', url: 'https://shopco.com', pwAt: T('2020-01-01') }),
+    entry({ title: 'Weak only', password: 'abc' }),
+    entry({ title: 'Fine', password: 'Zq7!vK2#mX9-fine-and-long' }),
+  ];
+  const res = { 'Leaked bank': [9, 1], 'Leaked forum': [9, 1] };
+  const top = core.changeFirst(items, res, core.breachedSites(items, CAT));
+  assert.deepEqual(top.map((x) => x.it.title).slice(0, 2), ['Leaked bank', 'Leaked forum']);
+  assert.ok(top.map((x) => x.it.title).indexOf('Breached shop') < top.map((x) => x.it.title).indexOf('Weak only'));
+  assert.ok(top[0].why.includes('leaked password') && top[0].why.includes('shared by 2 entries') && top[0].why.at(-1) === 'protected entry');
+  assert.equal(top[0].score - top[1].score, 15);
+  assert.deepEqual(top.find((x) => x.it.title === 'Breached shop').why, ['ShopCo breach, Mar 2023']);
+  assert.ok(!top.some((x) => x.it.title === 'Fine'));
+  assert.equal(core.changeFirst(items, res, [], 2).length, 2);
+  assert.deepEqual(core.changeFirst([entry({ title: 'Fine', password: 'Zq7!vK2#mX9-fine-and-long', prot: true })]), []);
 });

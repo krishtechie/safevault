@@ -33,6 +33,9 @@ return [
     // Optional. 'all' sends an email for every event in the Access log.
     // 'alert_level' => 'all',
 
+    // Optional. Where the list of breached websites comes from. The server downloads it once a day and the app compares
+    // it with the websites saved in the vault, on the device. Set to false to turn this off.
+    // 'breach_list_url' => 'https://haveibeenpwned.com/api/v3/breaches',
     // Optional. How many access log entries are kept per account, between 500 and 20000. Older ones are dropped.
     // 'log_keep' => 2000,
     // Optional. Events to leave out of the emails, by their log name. For example, to skip ordinary sign-ins:

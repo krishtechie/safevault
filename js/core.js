@@ -839,6 +839,96 @@ export function healthFindings(items, breach = {}, now = Date.now()) {
   return { leaked, reused, weak, old, total: ids.size, checked: liveItems.length };
 }
 
+/* ---------- Breached sites ---------- */
+
+// Compares the websites saved in the vault with the public catalogue of breached sites, on the device.
+// It answers "has this site had a known breach, and is my password older than it?". It cannot say whether this
+// person's own account was in the breach: that needs a lookup by email address, which the app does not do.
+//   level 'high'   the breach exposed passwords and the saved password was set before it
+//   level 'check'  the breach exposed passwords and the age of the saved password is unknown (imported entries)
+//   level 'info'   the password was changed since, or the breach did not expose passwords
+// `breaches` is the trimmed list from the server: { n, t, d, b, pw, dc, c, v }.
+export function siteHost(it) {
+  if (!it || !it.url) return '';
+  try { return new URL(it.url).hostname.toLowerCase().replace(/^www\./, ''); } catch { return ''; }
+}
+const SITE_RANK = { info: 0, check: 1, high: 2 };
+export function breachedSites(items, breaches) {
+  const byDomain = new Map();
+  const byName = new Map();
+  for (const b of Array.isArray(breaches) ? breaches : []) {
+    if (!b || typeof b.d !== 'string' || !b.d) continue;
+    if (!byDomain.has(b.d)) byDomain.set(b.d, []);
+    byDomain.get(b.d).push(b);
+    for (const name of [b.t, b.n]) {
+      const k = String(name || '').trim().toLowerCase();
+      if (k.length < 3) continue;
+      if (!byName.has(k)) byName.set(k, new Set());
+      byName.get(k).add(b);
+    }
+  }
+  const out = [];
+  for (const it of items) {
+    if (it.deleted || it.trashedAt || !it.password) continue;
+    const host = siteHost(it);
+    const found = new Set();
+    if (host) {
+      // the saved site itself, or any parent of it: login.example.com matches a breach of example.com
+      const parts = host.split('.');
+      for (let i = 0; i < parts.length - 1; i++) for (const b of byDomain.get(parts.slice(i).join('.')) || []) found.add(b);
+    } else {
+      // no website saved: fall back to an exact match on the entry's name
+      for (const b of byName.get(String(it.title || '').trim().toLowerCase()) || []) found.add(b);
+    }
+    if (!found.size) continue;
+    const since = it.pwAt > 0 ? it.pwAt : 0;
+    const hits = [...found].map((b) => {
+      const when = Date.parse(b.b + 'T00:00:00Z');
+      const changed = since > 0 && since > when + DAY;
+      const level = !b.pw || changed ? 'info' : (since > 0 ? 'high' : 'check');
+      return { name: b.t || b.n, domain: b.d, date: b.b, when, pw: !!b.pw, classes: b.dc || [], changed, level };
+    }).sort((a, b) => SITE_RANK[b.level] - SITE_RANK[a.level] || b.when - a.when);
+    out.push({ it, hits, level: hits[0].level });
+  }
+  return out.sort((a, b) => SITE_RANK[b.level] - SITE_RANK[a.level] || b.hits[0].when - a.hits[0].when || String(a.it.title).localeCompare(String(b.it.title)));
+}
+export const breachMonth = (date) => {
+  const [y, m] = String(date).split('-').map(Number);
+  return `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1] || ''} ${y}`.trim();
+};
+// The entries that need a new password because of a breached site, grouped by the email or username they sign in with.
+export function sitesByAccount(matches) {
+  const groups = new Map();
+  for (const m of matches) {
+    if (m.level === 'info') continue;
+    const key = String(m.it.username || '').trim().toLowerCase();
+    if (!groups.has(key)) groups.set(key, { account: String(m.it.username || '').trim(), rows: [] });
+    groups.get(key).rows.push(m);
+  }
+  return [...groups.values()].sort((a, b) => b.rows.length - a.rows.length || a.account.localeCompare(b.account));
+}
+
+// Which entries to change first. A score per entry from what is wrong with it, highest first:
+// leaked password 50, breached site with an older password 40 (age unknown 20), reused 10 plus 3 per other entry
+// sharing it up to 20, weak 10, and 15 more when the entry is marked protected, since those are the ones that matter.
+export function changeFirst(items, breach = {}, matches = [], limit = 10) {
+  const f = healthFindings(items, breach);
+  const score = new Map();
+  const bump = (it, pts, why) => {
+    if (!score.has(it.id)) score.set(it.id, { it, score: 0, why: [] });
+    const s = score.get(it.id); s.score += pts; s.why.push(why);
+  };
+  for (const { it } of f.leaked) bump(it, 50, 'leaked password');
+  for (const m of matches) {
+    if (m.level === 'high') bump(m.it, 40, `${m.hits[0].name} breach, ${breachMonth(m.hits[0].date)}`);
+    else if (m.level === 'check') bump(m.it, 20, `${m.hits[0].name} breach, ${breachMonth(m.hits[0].date)}`);
+  }
+  for (const g of f.reused) for (const it of g) bump(it, 10 + Math.min(20, 3 * (g.length - 1)), `shared by ${g.length} entries`);
+  for (const it of f.weak) bump(it, 10, 'weak');
+  for (const s of score.values()) if (s.it.prot) { s.score += 15; s.why.push('protected entry'); }
+  return [...score.values()].sort((a, b) => b.score - a.score || String(a.it.title).localeCompare(String(b.it.title))).slice(0, limit);
+}
+
 /* ---------- Security posture ---------- */
 
 // A self-assessment of the account's security controls, worked out from live settings. Each control is filed under
@@ -858,6 +948,7 @@ const POSTURE_ISSUE = {
   'ID-1': 'Some devices have not been used for 90 days',
   'ID-2': { fail: 'Leaked passwords are in use', warn: 'Breach check not run yet' },
   'ID-3': 'Weak or reused passwords are in use',
+  'ID-4': { fail: 'Breached sites still have their old password', warn: 'Breached sites with a password of unknown age' },
   'PR-1': 'Secret key is off',
   'PR-2': 'Two-factor sign-in is off',
   'PR-3': { fail: 'No second step at sign-in', warn: 'No security key is set up' },
@@ -903,6 +994,12 @@ export function assessPosture(f, now = Date.now()) {
       : (f.breachAt ? `None of ${plural(h.checked, 'password')} was found in known leaks at the last check.` : 'The breach check has not been run on this device.'), h.leaked ? 'hgLeaked' : 'healthBtn');
   add('ID-3', 'ID.RA', 'No weak or reused passwords', h.weak || h.reused ? 'warn' : 'pass',
     h.weak || h.reused ? `${plural(h.weak, 'weak password')}, ${h.reused} reused, out of ${h.checked}.` : `All ${plural(h.checked, 'password')} are strong and unique.`, h.reused ? 'hgReused' : 'hgWeak');
+
+  const st = f.sites;
+  if (!st || !st.loaded) add('ID-4', 'ID.RA', 'No saved site has a breach newer than its password', 'unknown', 'The list of breached sites could not be loaded.', 'hgSites');
+  else add('ID-4', 'ID.RA', 'No saved site has a breach newer than its password', st.high ? 'fail' : (st.check ? 'warn' : 'pass'),
+    st.high || st.check ? `${plural(st.high, 'entry', 'entries')} on a breached site with a password older than the breach, ${st.check} more with a password of unknown age.`
+      : 'No saved site has a known breach newer than its password.', 'hgSites');
 
   // Protect
   add('PR-1', 'PR.AA', 'Secret key is on', f.sk ? 'pass' : 'fail',
