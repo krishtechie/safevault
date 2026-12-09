@@ -8,7 +8,7 @@ const API = 'api/index.php';
 // The page and this script are published together. Right after an update a browser can hold one of them from
 // before; the missing parts would then stop the app from starting. When they do not match, fetch fresh copies
 // and reload, once.
-const BUILD = '36';
+const BUILD = '37';
 {
   const page = document.querySelector('meta[name="vault-build"]');
   let tried = false;
@@ -1554,6 +1554,75 @@ $('genCopy').addEventListener('click', () => copy($('genOut').textContent, 'Pass
 
 /* ---------- Health check ---------- */
 
+// The account's password rules. The server holds them; a copy is kept on the device so they apply offline too.
+let policy = core.normalizePolicy((() => { try { return JSON.parse(localStorage.getItem('policy') || 'null'); } catch { return null; } })());
+function takePolicy(r) {
+  if (!r || !('policy' in r)) return;
+  policy = core.normalizePolicy(r.policy);
+  try { localStorage.setItem('policy', JSON.stringify(policy)); } catch { /* storage blocked */ }
+}
+const healthNow = () => {
+  const saved = breach.read();
+  const res = saved ? saved.r : {};
+  const matches = sites.state === 'ok' ? core.breachedSites(S.items, sites.list) : [];
+  const comp = core.checkPolicy(S.items, policy, res, matches, { breachRun: !!saved, sitesLoaded: sites.state === 'ok' });
+  return { saved, res, matches, comp };
+};
+function renderPolicy(comp) {
+  $('polSum').textContent = comp.checked ? `${comp.ok} of ${comp.checked} entries meet your rules (${comp.pct}%).` : 'No saved passwords yet.';
+  $('polSum').classList.toggle('clear', comp.checked > 0 && comp.ok === comp.checked);
+  $('polRules').replaceChildren(...comp.rules.filter((r) => r.on).map((r) => {
+    const li = document.createElement('li');
+    const n = document.createElement('span');
+    n.className = 'pol-n ' + (r.count === null ? 'none' : r.count ? 'bad' : 'good');
+    n.textContent = r.count === null ? 'not checked yet' : r.count ? `${r.count} to fix` : 'all good';
+    li.append(r.label + ' ', n);
+    return li;
+  }));
+}
+$('polEdit').addEventListener('click', () => {
+  $('polLen').value = String(policy.minLen);
+  $('polReuse').checked = policy.reuse;
+  $('polLeaked').checked = policy.leaked;
+  $('polSites').checked = policy.sites;
+  $('polAge').value = String(policy.maxAgeDays);
+  $('polMsg').textContent = '';
+  $('policyDlg').showModal();
+});
+$('polCancel').addEventListener('click', () => $('policyDlg').close());
+$('polSave').addEventListener('click', async () => {
+  const btn = $('polSave');
+  btn.disabled = true;
+  try {
+    const r = await authed(() => api('policy', { minLen: parseInt($('polLen').value, 10), reuse: $('polReuse').checked, leaked: $('polLeaked').checked, sites: $('polSites').checked, maxAgeDays: parseInt($('polAge').value, 10) }));
+    takePolicy(r);
+    $('policyDlg').close();
+    toast('Rules saved');
+    refreshHealth();
+    refreshPosture();
+  } catch (e) {
+    $('polMsg').textContent = e.offline ? 'You are offline. The rules are saved on the server, so try again when connected.' : 'Could not save the rules. Try again.';
+  }
+  btn.disabled = false;
+});
+function riskRows() {
+  const { res, matches, comp } = healthNow();
+  const rows = core.riskRegister(S.items, policy, res, matches);
+  if (!rows.length) toast('No open risks to export');
+  return { rows, comp };
+}
+$('riskCsv').addEventListener('click', () => {
+  const { rows } = riskRows();
+  if (!rows.length) return;
+  const lines = rows.map((r) => core.RISK_COLUMNS.map((c) => csvCell(c === 'findings' ? r.findings.join('; ') : r[c])).join(','));
+  download(`vault-risk-register-${logStamp()}.csv`, [core.RISK_COLUMNS.map((c) => `"${c}"`).join(','), ...lines].join('\r\n') + '\r\n', 'text/csv');
+});
+$('riskMd').addEventListener('click', () => {
+  const { rows, comp } = riskRows();
+  if (!rows.length) return;
+  download(`vault-risk-register-${logStamp()}.md`, core.riskReport(rows, { account: S.username, now: Date.now(), build: BUILD, policy: core.policyText(policy), checked: comp.checked, ok: comp.ok, pct: comp.pct }), 'text/markdown');
+});
+
 // The public list of breached websites, fetched and cached by the server. Compared with the saved websites on this device.
 const sites = { state: 'none', at: 0, stale: false, list: [], asked: 0 };
 async function loadSites() {
@@ -1665,7 +1734,7 @@ const breach = {
   write(v) { try { localStorage.setItem('health', JSON.stringify(v)); } catch { /* storage blocked */ } },
   // An edit that leaves the password alone keeps its result.
   carry(id, from, to) { const v = this.read(); if (v && Array.isArray(v.r[id]) && v.r[id][1] === from) { v.r[id][1] = to; this.write(v); } },
-  clear() { try { localStorage.removeItem('health'); } catch { /* storage blocked */ } },
+  clear() { try { localStorage.removeItem('health'); localStorage.removeItem('policy'); } catch { /* storage blocked */ } },
 };
 
 function ago(t) {
@@ -1681,7 +1750,7 @@ function ago(t) {
 function refreshHealth() {
   if (!S.encKey) return;
   const saved = breach.read();
-  const f = core.healthFindings(S.items, saved ? saved.r : {});
+  const f = core.healthFindings(S.items, saved ? saved.r : {}, Date.now(), policy.minLen);
   $('healthBadge').hidden = f.total === 0;
   $('healthBadge').textContent = f.total > 99 ? '99+' : String(f.total);
   $('healthBadge').setAttribute('aria-label', `${f.total} need attention`);
@@ -1700,8 +1769,9 @@ function refreshHealth() {
     'This password is short or simple enough to be guessed quickly. Replace it with a generated one.']);
   const old = f.old.map((it) => [it, 'changed ' + ago(it.pwAt),
     `This password was last changed ${ago(it.pwAt)}. Age alone is not a fault, so there is no rush if it is strong and used only here. Change it if the account matters a lot or the site has had a breach.`]);
-  const matches = sites.state === 'ok' ? core.breachedSites(S.items, sites.list) : [];
-  const first = core.changeFirst(S.items, saved ? saved.r : {}, matches, 10).map((x) => [x.it, x.why.join(' · '),
+  const { matches, comp } = healthNow();
+  renderPolicy(comp);
+  const first = core.changeFirst(S.items, saved ? saved.r : {}, matches, 10, policy.minLen).map((x) => [x.it, x.why.join(' · '),
     `This entry is near the top of the list because: ${x.why.join(', ')}. Change its password on the site, then save the new one here.`]);
   const groups = [];
   if (first.length) groups.push(healthGroup('Change first', 'bad', 'Up to ten entries that matter most right now, ranked by what is wrong with them. Start here and the list refills as you go.', first, 'hgFirst'));
@@ -1710,7 +1780,7 @@ function refreshHealth() {
   if (sg) groups.push(sg);
   groups.push(
     healthGroup('Reused', 'warn', 'The same password protects more than one account. Give each account its own.', reused, 'hgReused'),
-    healthGroup('Weak', 'warn', 'Short or simple passwords that are quick to guess.', weak, 'hgWeak'),
+    healthGroup('Weak', 'warn', `Shorter than your minimum of ${policy.minLen} characters, or simple enough to guess quickly.`, weak, 'hgWeak'),
     healthGroup('Older than a year', 'warn', 'Passwords not changed for over a year. Imported entries are not listed until their password is changed here, because their age is unknown.', old, 'hgOld'),
   );
   $('healthOut').replaceChildren(...groups);
@@ -1744,7 +1814,7 @@ $('healthBtn').addEventListener('click', async () => {
     const r = {};
     for (const it of items) if (counts.get(it.password) > 0) r[it.id] = [counts.get(it.password), it.updatedAt];
     breach.write({ at: Date.now(), r });
-    const total = core.healthFindings(S.items, r).total;
+    const total = core.healthFindings(S.items, r, Date.now(), policy.minLen).total;
     msg.textContent = `Checked ${items.length} entries. ${total ? 'Tap Fix on each one below.' : 'All clear.'}`;
   }
   refreshHealth();
@@ -1762,7 +1832,9 @@ async function gatherPosture() {
   ]);
   if (!S.encKey) return null;
   const saved = breach.read();
-  const hf = core.healthFindings(S.items, saved ? saved.r : {});
+  const hf = core.healthFindings(S.items, saved ? saved.r : {}, Date.now(), policy.minLen);
+  takePolicy(acct);
+  const comp = healthNow().comp;
   let logFacts = null;
   if (log && Array.isArray(log.entries)) {
     const kept = await store.get('loghead').catch(() => null);
@@ -1784,6 +1856,7 @@ async function gatherPosture() {
     devices: devs && Array.isArray(devs.devices) ? devs.devices : null,
     health: { leaked: hf.leaked.length, weak: hf.weak.length, reused: hf.reused.flat().length, checked: hf.checked },
     breachAt: saved ? saved.at : 0,
+    policy: { at: policy.at, text: core.policyText(policy), pct: comp.pct },
     sites: sites.state === 'ok' ? (() => { const m = core.breachedSites(S.items, sites.list); return { loaded: true, high: m.filter((x) => x.level === 'high').length, check: m.filter((x) => x.level === 'check').length }; })() : null,
     sk: !!(S.kdf && S.kdf.sk), totp: acct ? !!acct.totp : S.totp, keys: acct && Array.isArray(acct.keys) ? acct.keys.length : (S.keys || []).length,
     backup: acct ? acct.backup : S.backup, recovery: acct ? !!acct.recovery : S.hasRecovery,
@@ -1806,6 +1879,7 @@ async function refreshPosture() {
   if (!facts || !S.encKey) return;
   posture = core.assessPosture(facts);
   postureSummary(posture);
+  refreshHealth();
   if ($('postureDlg').open) renderPosture();
 }
 function goFix(id) {
@@ -2492,6 +2566,7 @@ async function loadAccountInfo() {
     if (!S.encKey) return;
     S.backup = r.backup;
     S.keys = Array.isArray(r.keys) ? r.keys : [];
+    takePolicy(r);
     renderAccount();
   } catch { /* offline: the count simply stays as it was */ }
 }

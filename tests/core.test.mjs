@@ -705,7 +705,7 @@ const strongFacts = () => ({
   reg: false, keep: 2000, alerts: true,
   devices: [{ last: NOW / 1000 - 3600, current: true }, { last: NOW / 1000 - 5 * 86400 }, { last: NOW / 1000 - 400 * 86400, off: 1 }],
   health: { leaked: 0, weak: 0, reused: 0, checked: 40 }, breachAt: NOW - 2 * DAYMS,
-  sites: { loaded: true, high: 0, check: 0 }, sk: true, totp: true, keys: 2, backup: 10, recovery: true, lockMin: 5, prot: 3,
+  sites: { loaded: true, high: 0, check: 0 }, policy: { at: 1, text: 'at least 14 characters, no expiry', pct: 100 }, sk: true, totp: true, keys: 2, backup: 10, recovery: true, lockMin: 5, prot: 3,
   kdf: { alg: 'argon2id', m: 65536, t: 3, p: 1, sk: 1 }, https: true,
   log: { state: 'ok', checked: 120, head: { n: 120, h: 'x' }, failed7: 1, blocked7: 0 }, versions: 6, backupAt: NOW - 3 * DAYMS,
 });
@@ -734,7 +734,7 @@ test('each weakness moves exactly its own control', () => {
   const cases = [
     ['GV-1', { reg: true }, 'fail'], ['ID-2', { health: { leaked: 2, weak: 0, reused: 0, checked: 40 } }, 'fail'],
     ['ID-2', { breachAt: 0 }, 'warn'], ['ID-3', { health: { leaked: 0, weak: 3, reused: 2, checked: 40 } }, 'warn'],
-    ['ID-4', { sites: { loaded: true, high: 2, check: 5 } }, 'fail'], ['ID-4', { sites: { loaded: true, high: 0, check: 5 } }, 'warn'],
+    ['GV-3', { policy: { at: 0, text: 'x', pct: 40 } }, 'warn'], ['ID-4', { sites: { loaded: true, high: 2, check: 5 } }, 'fail'], ['ID-4', { sites: { loaded: true, high: 0, check: 5 } }, 'warn'],
     ['PR-1', { sk: false }, 'fail'], ['PR-3', { keys: 0 }, 'warn'], ['PR-4', { lockMin: 60 }, 'warn'], ['PR-4', { lockMin: 0 }, 'warn'],
     ['PR-5', { prot: 0 }, 'warn'], ['PR-6', { kdf: { alg: 'argon2id', m: 19456, t: 2, p: 1 } }, 'warn'], ['PR-7', { https: false }, 'fail'],
     ['DE-1', { log: { state: 'rewritten', at: 7, checked: 9 } }, 'fail'], ['DE-1', { log: { state: 'empty', checked: 0 } }, 'warn'],
@@ -767,8 +767,8 @@ test('a device not seen for 90 days is flagged, a signed-out one is ignored', ()
 });
 
 test('what could not be read is marked so, never passed or failed, and stays out of the score', () => {
-  const p = core.assessPosture({ ...strongFacts(), reg: undefined, keep: undefined, alerts: undefined, devices: null, log: null, versions: null, sites: null }, NOW);
-  for (const id of ['ID-4', 'GV-1', 'GV-2', 'ID-1', 'DE-1', 'DE-2', 'DE-4', 'RC-2']) assert.equal(statusOf(p, id), 'unknown', id);
+  const p = core.assessPosture({ ...strongFacts(), reg: undefined, keep: undefined, alerts: undefined, devices: null, log: null, versions: null, sites: null, policy: null }, NOW);
+  for (const id of ['GV-3', 'ID-4', 'GV-1', 'GV-2', 'ID-1', 'DE-1', 'DE-2', 'DE-4', 'RC-2']) assert.equal(statusOf(p, id), 'unknown', id);
   assert.equal(p.score, 100);
   assert.ok(p.scored < core.assessPosture(strongFacts(), NOW).scored);
 });
@@ -823,7 +823,7 @@ test('a control shows its goal when met and the finding when not, so the heading
   for (const c of ok.controls) assert.equal(c.shown, c.title, c.id);
   const bad = core.assessPosture({ ...strongFacts(), reg: true, alerts: false, sk: false, totp: false, keys: 0, backup: 0, recovery: false, prot: 0, lockMin: 0, https: false,
     versions: 0, backupAt: 0, breachAt: NOW - 45 * DAYMS, kdf: { alg: 'argon2id', m: 19456, t: 2 },
-    sites: { loaded: true, high: 1, check: 0 }, health: { leaked: 2, weak: 1, reused: 2, checked: 40 }, log: { state: 'broken', at: 3, checked: 9, failed7: 5, blocked7: 2 } }, NOW);
+    policy: { at: 0, text: 'x', pct: 10 }, sites: { loaded: true, high: 1, check: 0 }, health: { leaked: 2, weak: 1, reused: 2, checked: 40 }, log: { state: 'broken', at: 3, checked: 9, failed7: 5, blocked7: 2 } }, NOW);
   for (const c of bad.controls.filter((x) => ['warn', 'fail'].includes(x.status))) {
     assert.notEqual(c.shown, c.title, c.id);
     assert.ok(typeof c.shown === 'string' && c.shown.length > 5, c.id);
@@ -903,4 +903,100 @@ test('change first: ranks by leaked, breached site, reuse and weakness, and lift
   assert.ok(!top.some((x) => x.it.title === 'Fine'));
   assert.equal(core.changeFirst(items, res, [], 2).length, 2);
   assert.deepEqual(core.changeFirst([entry({ title: 'Fine', password: 'Zq7!vK2#mX9-fine-and-long', prot: true })]), []);
+});
+
+/* ---------- Password policy and risk register ---------- */
+
+test('policy: defaults, and anything malformed falls back to them field by field', () => {
+  assert.deepEqual(core.normalizePolicy(null), { minLen: 14, reuse: true, leaked: true, sites: true, maxAgeDays: 0, at: 0 });
+  assert.deepEqual(core.normalizePolicy({ minLen: 20, reuse: false, leaked: 'yes', sites: false, maxAgeDays: 365, at: 77 }), { minLen: 20, reuse: false, leaked: true, sites: false, maxAgeDays: 365, at: 77 });
+  assert.deepEqual(core.normalizePolicy({ minLen: 13, maxAgeDays: 90, at: -5 }), core.normalizePolicy('junk'));
+  assert.equal(core.policyText(core.normalizePolicy(null)), 'at least 14 characters, no password used twice, none found in leak lists, changed after a breach of its site, no expiry');
+  assert.equal(core.policyText(core.normalizePolicy({ minLen: 8, reuse: false, leaked: false, sites: false, maxAgeDays: 730 })), 'at least 8 characters, changed every 2 years');
+});
+
+const POL = core.normalizePolicy(null);
+const polItems = () => [
+  entry({ title: 'Good', password: 'Zq7!vK2#mX9-good-long-one', pwAt: NOW - 10 * DAYMS }),
+  entry({ title: 'Short', password: 'Zq7!vK2#mX9-a', pwAt: NOW - 10 * DAYMS }),
+  entry({ title: 'Twin A', password: 'Zq7!vK2#mX9-twin-password', pwAt: NOW - 10 * DAYMS }),
+  entry({ title: 'Twin B', password: 'Zq7!vK2#mX9-twin-password', pwAt: NOW - 10 * DAYMS, prot: true }),
+  entry({ title: 'Leaky', password: 'Zq7!vK2#mX9-leaky-password', pwAt: NOW - 10 * DAYMS, prot: true }),
+  entry({ title: 'Shoppy', password: 'Zq7!vK2#mX9-shoppy-password', url: 'https://shopco.com', pwAt: T('2020-01-01') }),
+  entry({ title: 'Ancient', password: 'Zq7!vK2#mX9-ancient-password', pwAt: NOW - 800 * DAYMS }),
+  entry({ title: 'Gone', password: 'x', trashedAt: 5 }),
+];
+const polRes = { Leaky: [3, 1] };
+
+test('policy: counts the entries that meet every rule and says which rule each one breaks', () => {
+  const items = polItems();
+  const m = core.breachedSites(items, CAT);
+  const c = core.checkPolicy(items, POL, polRes, m, { breachRun: true, sitesLoaded: true }, NOW);
+  assert.deepEqual([c.checked, c.ok, c.pct], [7, 2, 28]);
+  assert.deepEqual(c.rules.map((r) => [r.id, r.on, r.count]), [['minLen', true, 1], ['reuse', true, 2], ['leaked', true, 1], ['sites', true, 1], ['maxAge', false, null]]);
+  assert.deepEqual(c.breaks.get('Short'), ['shorter than 14 characters']);
+  assert.deepEqual(c.breaks.get('Twin A'), ['password used on more than one entry']);
+  assert.deepEqual(c.breaks.get('Shoppy'), ['not changed since a breach of its site']);
+  assert.deepEqual([c.breaks.get('Good'), c.breaks.get('Ancient')], [[], []]);
+  assert.equal(c.breaks.has('Gone'), false);
+});
+
+test('policy: a rule that could not be judged counts nothing and is reported as not checked', () => {
+  const items = polItems();
+  const c = core.checkPolicy(items, POL, polRes, core.breachedSites(items, CAT), { breachRun: false, sitesLoaded: false }, NOW);
+  assert.deepEqual(c.rules.filter((r) => ['leaked', 'sites'].includes(r.id)).map((r) => r.count), [null, null]);
+  assert.equal(c.ok, 4);
+});
+
+test('policy: switching rules off, a longer minimum and an expiry each change who complies', () => {
+  const items = polItems();
+  const m = core.breachedSites(items, CAT);
+  const loose = core.checkPolicy(items, core.normalizePolicy({ minLen: 8, reuse: false, leaked: false, sites: false, maxAgeDays: 0 }), polRes, m, { breachRun: true, sitesLoaded: true }, NOW);
+  assert.deepEqual([loose.ok, loose.pct], [7, 100]);
+  const strict = core.checkPolicy(items, core.normalizePolicy({ minLen: 20, maxAgeDays: 730 }), polRes, m, { breachRun: true, sitesLoaded: true }, NOW);
+  assert.deepEqual(strict.breaks.get('Short'), ['shorter than 20 characters']);
+  assert.deepEqual(strict.breaks.get('Ancient'), ['older than 2 years']);
+  assert.ok(strict.breaks.get('Shoppy').includes('older than 2 years'));
+  assert.equal(strict.rules.at(-1).count, 2);
+  assert.equal(core.checkPolicy([], POL).pct, 100);
+});
+
+test('risk register: one row per entry with a problem, rated by likelihood and impact, worst first, no passwords', () => {
+  const items = polItems();
+  const rows = core.riskRegister(items, POL, polRes, core.breachedSites(items, CAT), NOW);
+  assert.deepEqual(rows.map((r) => [r.id, r.asset, r.likelihood, r.impact, r.rating]), [
+    ['R-001', 'Leaky', 'High', 'High', 'Critical'], ['R-002', 'Shoppy', 'High', 'Medium', 'High'], ['R-003', 'Twin B', 'Medium', 'High', 'High'],
+    ['R-004', 'Short', 'Medium', 'Medium', 'Medium'], ['R-005', 'Twin A', 'Medium', 'Medium', 'Medium']]);
+  assert.deepEqual(rows[1].findings, ['ShopCo breach (Mar 2023), password older than the breach']);
+  assert.equal(rows[1].site, 'shopco.com');
+  assert.deepEqual(rows[3].findings, ['Shorter than 14 characters']);
+  assert.ok(rows.every((r) => r.status === 'Open' && r.treatment.startsWith('Change the password')));
+  assert.ok(!JSON.stringify(rows).includes('Zq7!vK2'));
+  assert.deepEqual([9, 6, 4, 3, 2].map(core.riskRating), ['Critical', 'High', 'Medium', 'Low', 'Low']);
+  const aged = core.riskRegister(items, core.normalizePolicy({ maxAgeDays: 730 }), {}, [], NOW);
+  assert.deepEqual(aged.find((r) => r.asset === 'Ancient').findings, ['Not changed for over 2 years']);
+  assert.equal(aged.find((r) => r.asset === 'Ancient').rating, 'Low');
+  assert.deepEqual(core.riskRegister([polItems()[0]], POL), []);
+});
+
+test('risk register report: a readable table with a summary and unbroken cells', () => {
+  const items = polItems();
+  items[1].title = 'Sh|ort';
+  const rows = core.riskRegister(items, POL, polRes, core.breachedSites(items, CAT), NOW);
+  const md = core.riskReport(rows, { account: 'alice', now: NOW, build: '37', policy: core.policyText(POL), checked: 7, ok: 2, pct: 28 });
+  assert.match(md, /^# Vault password risk register/);
+  assert.ok(md.includes('- Open risks: 5 (1 critical, 2 high, 2 medium, 0 low)') && md.includes('meeting the rules: 2 (28%)') && md.includes('no passwords'));
+  const lines = md.split('\n').filter((l) => l.startsWith('| R-'));
+  assert.equal(lines.length, 5);
+  for (const l of lines) assert.equal(l.split('|').length, 12, l);
+  assert.ok(!md.includes('Zq7!vK2') && md.includes('Sh/ort'));
+  assert.deepEqual(core.RISK_COLUMNS.every((c) => c in rows[0]), true);
+});
+
+test('the Weak list follows the minimum length in the rules', () => {
+  const items = [entry({ title: 'Thirteen', password: 'Zq7!vK2#mX9-a' })];
+  assert.equal(core.healthFindings(items).weak.length, 0);
+  assert.equal(core.healthFindings(items, {}, NOW, 14).weak.length, 1);
+  assert.equal(core.isWeak('Zq7!vK2#mX9-a'), false);
+  assert.equal(core.isWeak('Zq7!vK2#mX9-a', 16), true);
 });

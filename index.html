@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="vault-build" content="36">
+<meta name="vault-build" content="37">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://api.pwnedpasswords.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
@@ -169,6 +169,16 @@
         </div>
         <p class="muted">A check of your account's security controls, from live settings: sign-in, devices, logging, recovery. Grouped the way the NIST Cybersecurity Framework groups them.</p>
         <button id="postOpen" class="btn primary" type="button">Review controls</button>
+      </div>
+      <h2>Policy and risk</h2>
+      <div class="card pol-card">
+        <p id="polSum" class="health-sum"></p>
+        <ul id="polRules" class="pol-rules"></ul>
+        <div class="row wrap">
+          <button id="polEdit" class="btn small" type="button">Edit rules</button>
+          <button id="riskCsv" class="btn small" type="button">Risk register (CSV)</button>
+          <button id="riskMd" class="btn small" type="button">Risk register (report)</button>
+        </div>
       </div>
       <h2>Password health</h2>
       <div class="card">
@@ -496,6 +506,37 @@
 </dialog>
 
 <!-- Recently deleted -->
+<dialog id="policyDlg" class="dlg">
+  <h2>Password rules</h2>
+  <p class="muted">Your own rules for saved passwords. Every device uses the same ones, and each change is written to the access log.</p>
+  <label>Minimum length
+    <select id="polLen">
+      <option value="8">8 characters</option>
+      <option value="12">12 characters</option>
+      <option value="14">14 characters</option>
+      <option value="16">16 characters</option>
+      <option value="20">20 characters</option>
+    </select>
+  </label>
+  <label class="check"><input id="polReuse" type="checkbox"> No password used on more than one entry</label>
+  <label class="check"><input id="polLeaked" type="checkbox"> None found in leak lists</label>
+  <label class="check"><input id="polSites" type="checkbox"> Changed after a breach of its site</label>
+  <label>Expiry
+    <select id="polAge">
+      <option value="0">No expiry (recommended)</option>
+      <option value="365">Change every year</option>
+      <option value="730">Change every 2 years</option>
+    </select>
+  </label>
+  <p class="muted small">Expiry is off by default. Current guidance (NIST SP 800-63B) is to change a password when it is compromised, not on a timer.</p>
+  <p id="polMsg" class="msg" role="alert"></p>
+  <div class="row end">
+    <button id="polCancel" class="btn" type="button">Cancel</button>
+    <span class="grow"></span>
+    <button id="polSave" class="btn primary" type="button">Save rules</button>
+  </div>
+</dialog>
+
 <dialog id="postureDlg" class="dlg">
   <h2>Security posture</h2>
   <p class="post-top"><strong id="postDlgScore"></strong> <span id="postDlgLine" class="muted"></span></p>

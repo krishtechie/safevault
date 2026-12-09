@@ -1169,7 +1169,7 @@ case 'GET account': {
     $user = read_json($userFile($u)) ?? fail(404, 'no_account');
     // 'srv' holds three facts about how this server is set up, for the security posture page. No secrets, no addresses.
     $srv = ['alerts' => !empty($cfg['alert_email']), 'reg' => !empty($cfg['allow_registration']), 'keep' => $logKeep];
-    out(200, ['wrap' => $user['wrap'] ?? null, 'recovery' => !empty($user['rec']), 'totp' => !empty($user['totp']), 'backup' => count($user['totp']['backup'] ?? []), 'keys' => $keyList($user), 'srv' => $srv]);
+    out(200, ['wrap' => $user['wrap'] ?? null, 'recovery' => !empty($user['rec']), 'totp' => !empty($user['totp']), 'backup' => count($user['totp']['backup'] ?? []), 'keys' => $keyList($user), 'srv' => $srv, 'policy' => $user['policy'] ?? null]);
 }
 
 case 'POST setwrap': {
@@ -1467,6 +1467,20 @@ case 'GET log': {
     $entries = array_map(function ($row) { unset($row['i']); return $row; }, array_slice($entries, 0, $logKeep));
     $places = $geo(array_column($entries, 'ip'));
     out(200, ['entries' => $entries, 'ip' => $ip, 'owner' => $owner, 'keep' => $logKeep, 'where' => (object)$places['where'], 'geo' => $places['state']]);
+}
+
+case 'POST policy': {
+    // The account's password rules. Not secret, so kept in the clear with the account: every device reads the same
+    // rules, and each change is written to the access log.
+    $u = require_user();
+    $len = $body['minLen'] ?? null;
+    $age = $body['maxAgeDays'] ?? null;
+    if (!in_array($len, [8, 12, 14, 16, 20], true) || !in_array($age, [0, 365, 730], true)) fail(400, 'bad_policy');
+    foreach (['reuse', 'leaked', 'sites'] as $k) if (!is_bool($body[$k] ?? null)) fail(400, 'bad_policy');
+    $policy = ['minLen' => $len, 'reuse' => $body['reuse'], 'leaked' => $body['leaked'], 'sites' => $body['sites'], 'maxAgeDays' => $age, 'at' => time()];
+    $updateUser($u, function (array $fresh) use ($policy) { $fresh['policy'] = $policy; return $fresh; });
+    $audit($u, 'policy_set');
+    out(200, ['policy' => $policy]);
 }
 
 case 'POST note': {

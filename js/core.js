@@ -530,7 +530,7 @@ export function estimateBits(pw) {
   return Math.round(effective * Math.log2(pool || 1));
 }
 
-export const isWeak = (pw) => pw.length < 12 || estimateBits(pw) < 60;
+export const isWeak = (pw, minLen = 12) => pw.length < minLen || estimateBits(pw) < 60;
 
 /* ---------- Leak check (Have I Been Pwned, k-anonymity) ---------- */
 
@@ -616,6 +616,7 @@ export const LOG_EVENTS = Object.freeze({
   sk_on: ['Secret key turned on', 'change'],
   sk_off: ['Secret key turned off', 'change'],
   device_off_all: ['All other devices signed out', 'change'],
+  policy_set: ['Password rules changed', 'change'],
   gate_fail: ['Wrong answer at a protected entry', 'fail'],
   key_add: ['Security key added', 'change'],
   key_remove: ['Security key removed', 'change'],
@@ -828,12 +829,12 @@ export const OLD_DAYS = 365;
 
 // Everything the Health tab can say without contacting anyone. breach = results of the last breach check
 // kept on this device as { id: [timesSeen, updatedAtWhenChecked] }; a result is ignored once its entry has been edited.
-export function healthFindings(items, breach = {}, now = Date.now()) {
+export function healthFindings(items, breach = {}, now = Date.now(), minLen = 12) {
   const liveItems = items.filter((it) => !it.deleted && !it.trashedAt && it.password);
   const leaked = liveItems.filter((it) => Array.isArray(breach[it.id]) && breach[it.id][0] > 0 && breach[it.id][1] === it.updatedAt)
     .map((it) => ({ it, count: breach[it.id][0] }));
   const reused = findReused(liveItems);
-  const weak = liveItems.filter((it) => isWeak(it.password));
+  const weak = liveItems.filter((it) => isWeak(it.password, minLen));
   const old = liveItems.filter((it) => it.pwAt > 0 && now - it.pwAt > OLD_DAYS * DAY);
   const ids = new Set([...leaked.map((x) => x.it.id), ...reused.flat().map((it) => it.id), ...weak.map((it) => it.id), ...old.map((it) => it.id)]);
   return { leaked, reused, weak, old, total: ids.size, checked: liveItems.length };
@@ -911,8 +912,8 @@ export function sitesByAccount(matches) {
 // Which entries to change first. A score per entry from what is wrong with it, highest first:
 // leaked password 50, breached site with an older password 40 (age unknown 20), reused 10 plus 3 per other entry
 // sharing it up to 20, weak 10, and 15 more when the entry is marked protected, since those are the ones that matter.
-export function changeFirst(items, breach = {}, matches = [], limit = 10) {
-  const f = healthFindings(items, breach);
+export function changeFirst(items, breach = {}, matches = [], limit = 10, minLen = 12) {
+  const f = healthFindings(items, breach, Date.now(), minLen);
   const score = new Map();
   const bump = (it, pts, why) => {
     if (!score.has(it.id)) score.set(it.id, { it, score: 0, why: [] });
@@ -927,6 +928,101 @@ export function changeFirst(items, breach = {}, matches = [], limit = 10) {
   for (const it of f.weak) bump(it, 10, 'weak');
   for (const s of score.values()) if (s.it.prot) { s.score += 15; s.why.push('protected entry'); }
   return [...score.values()].sort((a, b) => b.score - a.score || String(a.it.title).localeCompare(String(b.it.title))).slice(0, limit);
+}
+
+/* ---------- Password policy and risk register ---------- */
+
+// The account's own password rules. Kept with the account on the server (they are not secret), so every device
+// applies the same ones. No expiry by default: forced rotation is not recommended unless a password is compromised.
+export const POLICY_LENGTHS = [8, 12, 14, 16, 20];
+export const POLICY_AGES = [0, 365, 730];
+export const POLICY_DEFAULT = Object.freeze({ minLen: 14, reuse: true, leaked: true, sites: true, maxAgeDays: 0, at: 0 });
+export function normalizePolicy(p) {
+  const d = POLICY_DEFAULT;
+  if (!p || typeof p !== 'object') return { ...d };
+  const flag = (v, dflt) => (typeof v === 'boolean' ? v : dflt);
+  return {
+    minLen: POLICY_LENGTHS.includes(p.minLen) ? p.minLen : d.minLen,
+    reuse: flag(p.reuse, d.reuse), leaked: flag(p.leaked, d.leaked), sites: flag(p.sites, d.sites),
+    maxAgeDays: POLICY_AGES.includes(p.maxAgeDays) ? p.maxAgeDays : d.maxAgeDays,
+    at: Number.isFinite(p.at) && p.at > 0 ? p.at : 0,
+  };
+}
+const years = (d) => (d === 365 ? '1 year' : `${d / 365} years`);
+export function policyText(p) {
+  return [`at least ${p.minLen} characters`, p.reuse && 'no password used twice', p.leaked && 'none found in leak lists',
+    p.sites && 'changed after a breach of its site', p.maxAgeDays ? `changed every ${years(p.maxAgeDays)}` : 'no expiry'].filter(Boolean).join(', ');
+}
+// Which entries meet the rules. A rule that is on but could not be judged (breach check not run, site list not
+// loaded) has count null and breaks nothing, so the result never claims more than was checked.
+export function checkPolicy(items, policy, breach = {}, matches = [], { breachRun = false, sitesLoaded = false } = {}, now = Date.now()) {
+  const liveItems = items.filter((it) => !it.deleted && !it.trashedAt && it.password);
+  const f = healthFindings(items, breach, now, policy.minLen);
+  const breaks = new Map(liveItems.map((it) => [it.id, []]));
+  const mark = (it, text) => { if (breaks.has(it.id)) breaks.get(it.id).push(text); };
+  const rules = [];
+  const short = liveItems.filter((it) => it.password.length < policy.minLen);
+  for (const it of short) mark(it, `shorter than ${policy.minLen} characters`);
+  rules.push({ id: 'minLen', label: `At least ${policy.minLen} characters`, on: true, count: short.length });
+  if (policy.reuse) for (const g of f.reused) for (const it of g) mark(it, 'password used on more than one entry');
+  rules.push({ id: 'reuse', label: 'No password used twice', on: policy.reuse, count: policy.reuse ? f.reused.flat().length : null });
+  if (policy.leaked && breachRun) for (const { it } of f.leaked) mark(it, 'password found in leak lists');
+  rules.push({ id: 'leaked', label: 'None found in leak lists', on: policy.leaked, count: policy.leaked && breachRun ? f.leaked.length : null });
+  const hot = matches.filter((m) => m.level !== 'info');
+  if (policy.sites && sitesLoaded) for (const m of hot) mark(m.it, 'not changed since a breach of its site');
+  rules.push({ id: 'sites', label: 'Changed after a breach of its site', on: policy.sites, count: policy.sites && sitesLoaded ? hot.length : null });
+  const aged = policy.maxAgeDays ? liveItems.filter((it) => it.pwAt > 0 && now - it.pwAt > policy.maxAgeDays * DAY) : [];
+  for (const it of aged) mark(it, `older than ${years(policy.maxAgeDays)}`);
+  rules.push({ id: 'maxAge', label: policy.maxAgeDays ? `Changed every ${years(policy.maxAgeDays)}` : 'No expiry', on: policy.maxAgeDays > 0, count: policy.maxAgeDays ? aged.length : null });
+  const ok = [...breaks.values()].filter((b) => !b.length).length;
+  return { checked: liveItems.length, ok, pct: liveItems.length ? Math.floor(100 * ok / liveItems.length) : 100, rules, breaks };
+}
+
+// A risk register: one row per entry that has something wrong with it. Likelihood comes from what is wrong,
+// impact from whether the entry is marked protected, and the rating from the two together. No passwords in it.
+const RISK_WORD = { 1: 'Low', 2: 'Medium', 3: 'High' };
+export const riskRating = (score) => (score >= 9 ? 'Critical' : score >= 6 ? 'High' : score >= 4 ? 'Medium' : 'Low');
+export function riskRegister(items, policy, breach = {}, matches = [], now = Date.now()) {
+  const f = healthFindings(items, breach, now, policy.minLen);
+  const rows = new Map();
+  const add = (it, likelihood, finding) => {
+    if (!rows.has(it.id)) rows.set(it.id, { it, likelihood: 1, findings: [] });
+    const r = rows.get(it.id); r.likelihood = Math.max(r.likelihood, likelihood); r.findings.push(finding);
+  };
+  for (const { it } of f.leaked) add(it, 3, 'Password appears in leaked password lists');
+  for (const m of matches) {
+    if (m.level === 'info') continue;
+    const h = m.hits[0];
+    add(m.it, m.level === 'high' ? 3 : 2, `${h.name} breach (${breachMonth(h.date)}), ${m.level === 'high' ? 'password older than the breach' : 'password age unknown'}`);
+  }
+  for (const g of f.reused) for (const it of g) add(it, 2, `Password shared by ${g.length} entries`);
+  for (const it of f.weak) add(it, 2, it.password.length < policy.minLen ? `Shorter than ${policy.minLen} characters` : 'Simple enough to guess');
+  if (policy.maxAgeDays) for (const it of items) {
+    if (!it.deleted && !it.trashedAt && it.password && it.pwAt > 0 && now - it.pwAt > policy.maxAgeDays * DAY) add(it, 1, `Not changed for over ${years(policy.maxAgeDays)}`);
+  }
+  const out = [...rows.values()].map((r) => {
+    const impact = r.it.prot ? 3 : 2;
+    const score = r.likelihood * impact;
+    return { asset: r.it.title || '(no name)', site: siteHost(r.it), account: r.it.username || '', findings: r.findings,
+      likelihood: RISK_WORD[r.likelihood], impact: RISK_WORD[impact], score, rating: riskRating(score),
+      treatment: r.likelihood === 3 ? 'Change the password now to a unique generated one' : 'Change the password to a unique generated one', status: 'Open' };
+  }).sort((a, b) => b.score - a.score || a.asset.localeCompare(b.asset));
+  out.forEach((r, i) => { r.id = 'R-' + String(i + 1).padStart(3, '0'); });
+  return out;
+}
+export const RISK_COLUMNS = ['id', 'asset', 'site', 'account', 'findings', 'likelihood', 'impact', 'rating', 'treatment', 'status'];
+export function riskReport(rows, meta) {
+  const cell = (v) => String(v).replace(/\|/g, '/').replace(/\s+/g, ' ').trim();
+  const n = (rating) => rows.filter((r) => r.rating === rating).length;
+  const lines = ['# Vault password risk register', '',
+    `- Account: ${cell(meta.account)}`, `- Generated: ${new Date(meta.now).toISOString()}`, `- App build: ${cell(meta.build)}`,
+    `- Password rules: ${cell(meta.policy)}`, `- Entries checked: ${meta.checked}, meeting the rules: ${meta.ok} (${meta.pct}%)`,
+    `- Open risks: ${rows.length} (${n('Critical')} critical, ${n('High')} high, ${n('Medium')} medium, ${n('Low')} low)`, '',
+    'Made by the app from the saved entries on the device named above. It holds entry names, websites and account names, and no passwords.',
+    'Likelihood comes from what is wrong with the password. Impact is High for entries marked protected and Medium for the rest.', '',
+    '| ID | Asset | Site | Account | Findings | Likelihood | Impact | Rating | Treatment | Status |', '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'];
+  for (const r of rows) lines.push(`| ${r.id} | ${cell(r.asset)} | ${cell(r.site)} | ${cell(r.account)} | ${cell(r.findings.join('; '))} | ${r.likelihood} | ${r.impact} | ${r.rating} | ${r.treatment} | ${r.status} |`);
+  return lines.join('\n') + '\n';
 }
 
 /* ---------- Security posture ---------- */
@@ -945,6 +1041,7 @@ const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 
 const POSTURE_ISSUE = {
   'GV-1': 'Account sign-up is still open',
+  'GV-3': 'Password rules have not been reviewed',
   'ID-1': 'Some devices have not been used for 90 days',
   'ID-2': { fail: 'Leaked passwords are in use', warn: 'Breach check not run yet' },
   'ID-3': 'Weak or reused passwords are in use',
@@ -979,6 +1076,11 @@ export function assessPosture(f, now = Date.now()) {
     f.reg ? 'The server still accepts new accounts from anyone holding the invite code. Set allow_registration to false in config.php.' : 'The server accepts no new accounts.');
   add('GV-2', 'GV.PO', 'Log retention is defined', known(f.keep) ? 'pass' : 'unknown',
     known(f.keep) ? `The server keeps the latest ${f.keep} access log entries per account.` : 'The server could not be asked.');
+
+  const pol = f.policy;
+  if (!pol) add('GV-3', 'GV.PO', 'Password rules are set and reviewed', 'unknown', 'The password rules could not be read.', 'polEdit');
+  else add('GV-3', 'GV.PO', 'Password rules are set and reviewed', pol.at ? 'pass' : 'warn',
+    `${pol.at ? 'Rules' : 'Default rules, not yet reviewed'}: ${pol.text}. ${pol.pct}% of entries meet them.`, 'polEdit');
 
   // Identify
   if (!Array.isArray(f.devices)) add('ID-1', 'ID.AM', 'Devices with access are known and in use', 'unknown', 'The device list could not be read.', 'devFold');
