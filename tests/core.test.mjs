@@ -1000,3 +1000,47 @@ test('the Weak list follows the minimum length in the rules', () => {
   assert.equal(core.isWeak('Zq7!vK2#mX9-a'), false);
   assert.equal(core.isWeak('Zq7!vK2#mX9-a', 16), true);
 });
+
+/* ---------- Clean up ---------- */
+
+const dup = (id, o = {}) => ({ id, title: 'Shop', username: 'me@x.com', password: 'Zq7!vK2#mX9-shop', url: 'https://shop.test/login', notes: '', createdAt: 1, updatedAt: 10, deleted: false, ...o });
+
+test('clean up: exact copies are found and the richest one is kept', () => {
+  const items = [dup('a'), dup('b', { fav: true, updatedAt: 5 }), dup('c', { url: 'https://www.shop.test/', username: 'ME@x.com' }),
+    dup('other', { username: 'you@x.com' }), dup('single', { url: 'https://solo.test' }), dup('gone', { trashedAt: 5 }), dup('dead', { deleted: true })];
+  const p = core.cleanupPlan(items);
+  assert.equal(p.dupes.length, 1);
+  assert.equal(p.dupes[0].keep.id, 'b');
+  assert.deepEqual(p.dupes[0].drop.map((x) => x.id).sort(), ['a', 'c']);
+  assert.deepEqual([p.dropCount, p.review.length], [2, 0]);
+});
+
+test('clean up: a copy that holds something the kept one lacks is never offered for removal', () => {
+  const items = [dup('a', { notes: 'security answers' }), dup('b', { notes: 'different note' }), dup('c'), dup('d', { totp: 'JBSWY3DPEHPK3PXP' }), dup('e', { prot: true })];
+  const p = core.cleanupPlan(items);
+  assert.equal(p.dupes.length, 1);
+  assert.equal(p.dupes[0].keep.id, 'e');
+  assert.deepEqual(p.dupes[0].drop.map((x) => x.id), ['c']);
+  assert.deepEqual(p.review[0].map((x) => x.id).sort(), ['a', 'b', 'd', 'e']);
+});
+
+test('clean up: the same account with different passwords goes to review, newest password first', () => {
+  const items = [dup('old', { password: 'Old-pass-1111-aaaa', pwAt: 100 }), dup('new', { password: 'New-pass-2222-bbbb', pwAt: 900 }), dup('new2', { password: 'New-pass-2222-bbbb', pwAt: 900, updatedAt: 1 }),
+    { ...dup('n1', { url: '', title: 'Wifi', username: '' }) }, { ...dup('n2', { url: '', title: 'wifi ', username: '' }) }, dup('blank', { url: '', title: '', username: 'x' }), dup('blank2', { url: '', title: '', username: 'x' })];
+  const p = core.cleanupPlan(items);
+  assert.deepEqual(p.review.map((g) => g.map((x) => x.id)), [['new', 'old']]);
+  assert.deepEqual(p.dupes.map((d) => [d.keep.id, d.drop.map((x) => x.id)]), [['new', ['new2']], ['n1', ['n2']]]);
+});
+
+test('clean up: moving many to Recently deleted skips protected and missing entries, and can be undone exactly', () => {
+  const items = [dup('a'), dup('b', { prot: true }), dup('c', { trashedAt: 3 }), dup('d', { deleted: true }), dup('e')];
+  const r = core.trashMany(items, ['a', 'b', 'c', 'd', 'zzz'], 500);
+  assert.deepEqual(r.done, ['a']);
+  assert.deepEqual(r.items.map((x) => x.trashedAt || 0), [500, 0, 3, 0, 0]);
+  assert.equal(r.items[0].updatedAt, 500);
+  assert.equal(r.items[4], items[4]);
+  const back = core.untrashMany(r.items, r.done, 600);
+  assert.deepEqual(back[0], { ...items[0], updatedAt: 600 });
+  assert.equal(back[2].trashedAt, 3);
+  assert.deepEqual(core.sanitizeItems(r.items).map((x) => x.id), items.map((x) => x.id));
+});

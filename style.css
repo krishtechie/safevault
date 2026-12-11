@@ -411,3 +411,13 @@ html.sheet-open body { position: fixed; left: 0; right: 0; overflow: hidden; }
 .pol-n.good { color: var(--ok); }
 .pol-n.bad { color: var(--danger); }
 .pol-card .row.wrap { gap: 8px; }
+
+/* Clean up sheet. */
+.clean-h { display: flex; align-items: center; gap: 8px; margin: 22px 0 4px; font-size: 18px; }
+.clean-go { margin-top: 12px; }
+.pick-row { display: flex; align-items: center; gap: 12px; padding: 11px 0; border-top: .5px solid var(--line); cursor: pointer; }
+.pick-row input { flex: none; width: 22px; height: 22px; margin: 0; }
+.pick-row .log-main { flex: 1; min-width: 0; }
+#cleanFilter { margin: 8px 0; }
+.clean-pick-actions { gap: 8px; margin-top: 14px; }
+.pick-row strong { display: block; color: var(--text); font-size: 16px; }

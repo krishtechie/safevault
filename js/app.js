@@ -8,7 +8,7 @@ const API = 'api/index.php';
 // The page and this script are published together. Right after an update a browser can hold one of them from
 // before; the missing parts would then stop the app from starting. When they do not match, fetch fresh copies
 // and reload, once.
-const BUILD = '37';
+const BUILD = '38';
 {
   const page = document.querySelector('meta[name="vault-build"]');
   let tried = false;
@@ -135,8 +135,17 @@ async function wipeDevice(message) {
 }
 
 let toastTimer;
+// An open sheet covers the page and blocks everything outside it, so while one is open the message is shown from
+// inside that sheet. Without this a message, and its Undo button, would sit unseen behind the sheet.
+function toastHost() {
+  const open = [...document.querySelectorAll('dialog[open]')];
+  return open.length ? open[open.length - 1] : document.body;
+}
+document.addEventListener('close', (e) => { if (e.target.contains && e.target.contains($('toast'))) document.body.append($('toast')); }, true);
 function toast(text, action = null) {
   const t = $('toast');
+  const host = toastHost();
+  if (t.parentNode !== host) host.append(t);
   t.textContent = text;
   t.classList.toggle('has-action', !!action);
   if (action) {
@@ -715,6 +724,10 @@ function lock(message = '') {
   $('logAccept').hidden = true;
   logEntries = [];
   posture = null;
+  picked = new Set();
+  if ($('cleanDlg').open) $('cleanDlg').close();
+  $('cleanDupes').replaceChildren(); $('cleanReview').replaceChildren(); $('cleanPickList').replaceChildren();
+  $('cleanSum').textContent = '';
   if ($('postureDlg').open) $('postureDlg').close();
   $('postList').replaceChildren();
   $('postScore').textContent = '';
@@ -1480,6 +1493,154 @@ function armed(btn, label, run) {
     setTimeout(() => { if (btn.dataset.armed) { delete btn.dataset.armed; btn.textContent = label; } }, 4000);
   });
 }
+/* ---------- Clean up ---------- */
+// Finds entries saved more than once and moves many entries to Recently deleted at once. Nothing here deletes for
+// good: everything it removes can be restored for 30 days, and each action offers Undo straight away.
+let picked = new Set();
+async function trashIds(ids) {
+  const r = core.trashMany(S.items, ids);
+  if (!r.done.length) { toast('Nothing to move'); return; }
+  S.items = r.items;
+  await persist();
+  afterClean();
+  toast(`${r.done.length} moved to Recently deleted`, { label: 'Undo', run: async () => {
+    if (!S.encKey) return;
+    S.items = core.untrashMany(S.items, r.done);
+    await persist();
+    afterClean();
+  } });
+}
+function afterClean() {
+  for (const id of [...picked]) if (!live().some((it) => it.id === id)) picked.delete(id);
+  renderCleanSum();
+  if ($('cleanDlg').open) renderClean();
+  refreshHealth();
+}
+function renderCleanSum() {
+  if (!S.encKey) return;
+  const p = core.cleanupPlan(S.items);
+  const parts = [];
+  if (p.dropCount) parts.push(`${p.dropCount} exact ${p.dropCount === 1 ? 'copy' : 'copies'}`);
+  if (p.review.length) parts.push(`${p.review.length} ${p.review.length === 1 ? 'account' : 'accounts'} saved more than once`);
+  $('cleanSum').textContent = parts.length ? parts.join(', ') + '.' : 'No duplicates found.';
+  $('cleanSum').classList.toggle('clear', !parts.length);
+}
+function cleanRow(it, sub, buttons) {
+  const row = document.createElement('div');
+  row.className = 'trash-row';
+  const main = document.createElement('div');
+  main.className = 'log-main';
+  const name = document.createElement('strong');
+  name.textContent = it.title || '(no name)';
+  const s = document.createElement('div');
+  s.className = 'muted';
+  s.textContent = sub;
+  main.append(name, s);
+  row.append(main, ...buttons);
+  return row;
+}
+function smallBtn(text, label, cls = '') {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'btn small ' + cls;
+  b.textContent = text;
+  b.setAttribute('aria-label', label);
+  return b;
+}
+const pwAge = (it) => (it.pwAt ? 'password set ' + new Date(it.pwAt).toLocaleDateString(undefined, { dateStyle: 'medium' }) : 'password age unknown');
+function renderClean() {
+  const p = core.cleanupPlan(S.items);
+  $('cleanDupeN').textContent = String(p.dropCount);
+  $('cleanDupeN').className = 'badge ' + (p.dropCount ? 'warn' : 'good');
+  $('cleanDupes').replaceChildren(...p.dupes.map((d) => cleanRow(d.keep, [d.keep.username, core.siteHost(d.keep), `${d.drop.length} extra ${d.drop.length === 1 ? 'copy' : 'copies'}`].filter(Boolean).join(' · '), [])));
+  $('cleanDupesBtn').hidden = !p.dropCount;
+  $('cleanDupesBtn').textContent = $('cleanDupesBtn').dataset.label = `Remove ${p.dropCount} ${p.dropCount === 1 ? 'copy' : 'copies'}`;
+  delete $('cleanDupesBtn').dataset.armed;
+  $('cleanReviewN').textContent = String(p.review.length);
+  $('cleanReviewN').className = 'badge ' + (p.review.length ? 'warn' : 'good');
+  const frag = document.createDocumentFragment();
+  for (const g of p.review) {
+    const head = document.createElement('h4');
+    head.className = 'h-head';
+    head.textContent = [core.siteHost(g[0]) || g[0].title, g[0].username].filter(Boolean).join(' · ');
+    frag.append(head);
+    for (const it of g) {
+      const open = smallBtn('Open', 'Open ' + (it.title || 'entry'));
+      open.addEventListener('click', () => { $('cleanDlg').close(); openItem(it.id); });
+      const buttons = [open];
+      if (!it.prot) {
+        const del = smallBtn('Delete', 'Delete ' + (it.title || 'entry'), 'danger');
+        del.addEventListener('click', () => trashIds([it.id]));
+        buttons.push(del);
+      }
+      frag.append(cleanRow(it, [pwAge(it), it.prot ? 'protected' : '', it.notes ? 'has notes' : ''].filter(Boolean).join(' · '), buttons));
+    }
+  }
+  $('cleanReview').replaceChildren(frag);
+  renderPick();
+}
+function renderPick() {
+  const q = $('cleanFilter').value.trim().toLowerCase();
+  const rows = live().filter((it) => !it.prot && (!q || [it.title, it.username, it.url].some((v) => String(v || '').toLowerCase().includes(q))))
+    .sort((a, b) => (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base' }));
+  const frag = document.createDocumentFragment();
+  for (const it of rows) {
+    const label = document.createElement('label');
+    label.className = 'pick-row';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = picked.has(it.id);
+    box.addEventListener('change', () => { if (box.checked) picked.add(it.id); else picked.delete(it.id); pickCount(); });
+    const main = document.createElement('div');
+    main.className = 'log-main';
+    const name = document.createElement('strong');
+    name.textContent = it.title || '(no name)';
+    const s = document.createElement('div');
+    s.className = 'muted';
+    s.textContent = [it.username, core.siteHost(it)].filter(Boolean).join(' · ');
+    main.append(name, s);
+    label.append(box, main);
+    frag.append(label);
+  }
+  $('cleanPickList').replaceChildren(frag);
+  $('cleanPickEmpty').hidden = rows.length > 0;
+  $('cleanPickAll').hidden = !rows.length;
+  $('cleanPickAll').textContent = rows.length && rows.every((it) => picked.has(it.id)) ? 'Clear these' : `Select all ${rows.length} shown`;
+  $('cleanPickAll').onclick = () => {
+    const all = rows.every((it) => picked.has(it.id));
+    for (const it of rows) { if (all) picked.delete(it.id); else picked.add(it.id); }
+    renderPick();
+  };
+  pickCount();
+}
+function pickCount() {
+  const b = $('cleanPickBtn');
+  b.disabled = !picked.size;
+  delete b.dataset.armed;
+  b.textContent = b.dataset.label = picked.size ? `Delete ${picked.size} selected` : 'Delete selected';
+}
+function cleanPane(pick) {
+  $('cleanMain').hidden = pick;
+  $('cleanPickPane').hidden = !pick;
+  $('cleanDlg').scrollTop = 0;
+}
+// Like armed(), for a button whose label changes with the count.
+function armedCount(btn, run) {
+  btn.addEventListener('click', () => {
+    if (btn.dataset.armed) { delete btn.dataset.armed; btn.textContent = btn.dataset.label; run(); return; }
+    btn.dataset.armed = '1';
+    btn.textContent = 'Tap again to confirm';
+    setTimeout(() => { if (btn.dataset.armed) { delete btn.dataset.armed; btn.textContent = btn.dataset.label; } }, 4000);
+  });
+}
+$('cleanOpen').addEventListener('click', () => { picked = new Set(); $('cleanFilter').value = ''; cleanPane(false); renderClean(); $('cleanDlg').showModal(); $('cleanDlg').scrollTop = 0; });
+$('cleanClose').addEventListener('click', () => $('cleanDlg').close());
+$('cleanPick').addEventListener('click', () => { cleanPane(true); renderPick(); });
+$('cleanBack').addEventListener('click', () => cleanPane(false));
+$('cleanFilter').addEventListener('input', renderPick);
+armedCount($('cleanDupesBtn'), () => trashIds(core.cleanupPlan(S.items).dupes.flatMap((d) => d.drop.map((it) => it.id))));
+armedCount($('cleanPickBtn'), async () => { const ids = [...picked]; picked = new Set(); await trashIds(ids); });
+
 function renderTrash() {
   const rows = trashed();
   const frag = document.createDocumentFragment();
@@ -1771,6 +1932,7 @@ function refreshHealth() {
     `This password was last changed ${ago(it.pwAt)}. Age alone is not a fault, so there is no rush if it is strong and used only here. Change it if the account matters a lot or the site has had a breach.`]);
   const { matches, comp } = healthNow();
   renderPolicy(comp);
+  renderCleanSum();
   const first = core.changeFirst(S.items, saved ? saved.r : {}, matches, 10, policy.minLen).map((x) => [x.it, x.why.join(' · '),
     `This entry is near the top of the list because: ${x.why.join(', ')}. Change its password on the site, then save the new one here.`]);
   const groups = [];

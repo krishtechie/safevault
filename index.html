@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="vault-build" content="37">
+<meta name="vault-build" content="38">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://api.pwnedpasswords.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
@@ -179,6 +179,12 @@
           <button id="riskCsv" class="btn small" type="button">Risk register (CSV)</button>
           <button id="riskMd" class="btn small" type="button">Risk register (report)</button>
         </div>
+      </div>
+      <h2>Clean up</h2>
+      <div class="card">
+        <p id="cleanSum" class="health-sum"></p>
+        <p class="muted">Find entries saved more than once, and move ones you no longer need to Recently deleted in bulk.</p>
+        <button id="cleanOpen" class="btn small" type="button">Review</button>
       </div>
       <h2>Password health</h2>
       <div class="card">
@@ -506,6 +512,38 @@
 </dialog>
 
 <!-- Recently deleted -->
+<dialog id="cleanDlg" class="dlg">
+  <h2>Clean up</h2>
+  <div id="cleanMain">
+    <p class="muted">Nothing here is deleted for good. Removed entries go to Recently deleted for 30 days, and each step offers Undo.</p>
+    <h3 class="clean-h">Exact copies <span id="cleanDupeN" class="badge"></span></h3>
+    <p class="muted">Same site, same username, same password, and nothing extra in the copy. One of each is kept.</p>
+    <div id="cleanDupes"></div>
+    <button id="cleanDupesBtn" class="btn danger clean-go" type="button" hidden>Remove copies</button>
+    <h3 class="clean-h">Saved more than once <span id="cleanReviewN" class="badge"></span></h3>
+    <p class="muted">Same site and username, but the passwords or notes differ. Open one to check it, then delete the ones that no longer work.</p>
+    <div id="cleanReview"></div>
+    <h3 class="clean-h">Old accounts</h3>
+    <p class="muted">Pick any entries you no longer need and move them out together.</p>
+    <button id="cleanPick" class="btn" type="button">Choose entries to delete</button>
+  </div>
+  <div id="cleanPickPane" hidden>
+    <p class="muted">Tick the entries you no longer need. Protected entries are not listed; delete those from the entry itself.</p>
+    <input id="cleanFilter" type="search" placeholder="Filter by name, username or site" autocomplete="off" aria-label="Filter entries">
+    <button id="cleanPickAll" class="link" type="button"></button>
+    <div id="cleanPickList"></div>
+    <p id="cleanPickEmpty" class="muted center" hidden>No entries match.</p>
+    <div class="row wrap clean-pick-actions">
+      <button id="cleanBack" class="btn small" type="button">Back</button>
+      <button id="cleanPickBtn" class="btn small danger" type="button" disabled>Delete selected</button>
+    </div>
+  </div>
+  <div class="row end">
+    <span class="grow"></span>
+    <button id="cleanClose" class="btn primary" type="button">Done</button>
+  </div>
+</dialog>
+
 <dialog id="policyDlg" class="dlg">
   <h2>Password rules</h2>
   <p class="muted">Your own rules for saved passwords. Every device uses the same ones, and each change is written to the access log.</p>

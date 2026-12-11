@@ -930,6 +930,73 @@ export function changeFirst(items, breach = {}, matches = [], limit = 10, minLen
   return [...score.values()].sort((a, b) => b.score - a.score || String(a.it.title).localeCompare(String(b.it.title))).slice(0, limit);
 }
 
+/* ---------- Clean up ---------- */
+
+// Finds entries saved more than once. Two entries are the same account when they share a website (or, with no
+// website saved, a name) and a username.
+//   dupes      same account, same password, and nothing in the extra copy that the kept one lacks: safe to remove
+//   review     same account saved with different passwords or different notes: a person has to choose
+// Protected entries are never offered for removal here; they can only be deleted from the entry itself.
+const accountKey = (it) => {
+  const where = siteHost(it) || (it.title ? 'name:' + it.title.trim().toLowerCase() : '');
+  return where ? where + '|' + String(it.username || '').trim().toLowerCase() : '';
+};
+const richness = (it) => (it.prot ? 8 : 0) + (it.fav ? 4 : 0) + (it.totp ? 4 : 0) + (it.notes ? 2 : 0) + (it.url ? 1 : 0) + ((it.tags || []).length ? 1 : 0) + ((it.hist || []).length ? 1 : 0);
+export function cleanupPlan(items) {
+  const groups = new Map();
+  for (const it of items) {
+    if (it.deleted || it.trashedAt || !it.password) continue;
+    const k = accountKey(it);
+    if (!k) continue;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(it);
+  }
+  const dupes = [];
+  const review = [];
+  for (const g of groups.values()) {
+    if (g.length < 2) continue;
+    const byPw = new Map();
+    for (const it of g) { if (!byPw.has(it.password)) byPw.set(it.password, []); byPw.get(it.password).push(it); }
+    const left = [];
+    for (const same of byPw.values()) {
+      same.sort((a, b) => richness(b) - richness(a) || (b.pwAt || 0) - (a.pwAt || 0) || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+      const keep = same[0];
+      const drop = [];
+      left.push(keep);
+      for (const it of same.slice(1)) {
+        // a copy is only disposable when it holds nothing the kept one lacks
+        const adds = it.prot || (it.notes && it.notes !== keep.notes) || (it.totp && it.totp !== keep.totp);
+        if (adds) left.push(it); else drop.push(it);
+      }
+      if (drop.length) dupes.push({ keep, drop });
+    }
+    if (left.length > 1) review.push(left.sort((a, b) => (b.pwAt || 0) - (a.pwAt || 0) || b.updatedAt - a.updatedAt));
+  }
+  const byTitle = (a, b) => String(a.title).localeCompare(String(b.title));
+  dupes.sort((a, b) => byTitle(a.keep, b.keep));
+  review.sort((a, b) => byTitle(a[0], b[0]));
+  return { dupes, review, dropCount: dupes.reduce((n, d) => n + d.drop.length, 0) };
+}
+// Moves many entries to Recently deleted in one go. Protected entries and anything not live are left alone.
+export function trashMany(items, ids, now = Date.now()) {
+  const want = new Set(ids);
+  const done = [];
+  const out = items.map((it) => {
+    if (!want.has(it.id) || it.deleted || it.trashedAt || it.prot) return it;
+    done.push(it.id);
+    return { ...it, trashedAt: now, updatedAt: now };
+  });
+  return { items: out, done };
+}
+export function untrashMany(items, ids, now = Date.now()) {
+  const want = new Set(ids);
+  return items.map((it) => {
+    if (!want.has(it.id) || it.deleted || !it.trashedAt) return it;
+    const { trashedAt, ...kept } = it;
+    return { ...kept, updatedAt: now };
+  });
+}
+
 /* ---------- Password policy and risk register ---------- */
 
 // The account's own password rules. Kept with the account on the server (they are not secret), so every device
