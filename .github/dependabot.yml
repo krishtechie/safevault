@@ -1,0 +1,9 @@
+# Keeps the pinned GitHub Actions current. The app itself has no package manager: its three third-party
+# files are pinned in vendor/manifest.json and checked by tests/verify-vendor.mjs.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
