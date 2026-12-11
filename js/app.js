@@ -8,7 +8,7 @@ const API = 'api/index.php';
 // The page and this script are published together. Right after an update a browser can hold one of them from
 // before; the missing parts would then stop the app from starting. When they do not match, fetch fresh copies
 // and reload, once.
-const BUILD = '39';
+const BUILD = '40';
 {
   const page = document.querySelector('meta[name="vault-build"]');
   let tried = false;
@@ -117,6 +117,7 @@ async function api(action, body, query = '') {
   let data = {};
   try { data = await res.json(); } catch { /* non-JSON error page */ }
   if (data.error === 'device_revoked') await wipeDevice(ERRORS.device_revoked);
+  if (data.error === 'account_deleted') await wipeDevice(ERRORS.account_deleted);
   if (!res.ok && res.status !== 409) { const e = new Error(data.error || 'http_' + res.status); e.status = res.status; e.data = data; throw e; }
   data.status = res.status;
   return data;
@@ -196,6 +197,8 @@ const ERRORS = {
   bad_recovery_code: 'That recovery key is not valid. It has 32 letters and numbers.',
   bad_recovery: 'Wrong username or recovery key.',
   bad_current: 'The current master password is wrong.',
+  confirm_mismatch: 'Type your username exactly to confirm.',
+  account_deleted: 'This account was deleted from another device, and the copy of the vault on this device was erased.',
   need_current: 'Enter your current master password first.',
   weak: 'Master password is too weak. Use at least 12 characters; a 5 or 6 word passphrase works well.',
   mismatch: 'The two passwords do not match.',
@@ -382,7 +385,7 @@ async function unlock(username, password) {
         // The server refused the sign-in this device knows. The password may still be right: a change or a
         // recovery on another device gives the account a new salt even when the same password is kept.
         if (e.message === 'bad_credentials') local = null;
-        if (e.message === 'device_revoked') throw e; // signed out remotely: the local copy is already erased
+        if (e.message === 'device_revoked' || e.message === 'account_deleted') throw e; // signed out remotely: the local copy is already erased
         if (['totp_required', 'bad_totp', 'bad_key'].includes(e.message)) throw e; // the server wants the second step
         // offline or busy: carry on with the device copy
       }
@@ -2026,7 +2029,7 @@ async function gatherPosture() {
     pin: !!(q && q.pin), bio: !!(q && q.bio),
     prot: live().filter((it) => it.prot).length,
     kdf: S.kdf, https: location.protocol === 'https:',
-    log: logFacts, versions: hist && Array.isArray(hist.versions) ? hist.versions.length : null, backupAt,
+    log: logFacts, versions: hist && Array.isArray(hist.versions) ? hist.versions.length : null, backupAt, drillAt: readStamp('drillAt'),
   };
 }
 function postureSummary(p) {
@@ -2618,7 +2621,7 @@ $('logRefresh').addEventListener('click', loadLog);
 
 $('exportBtn').addEventListener('click', async () => {
   const blob = await core.encryptVault(S.encKey, S.username, S.items);
-  const file = new Blob([JSON.stringify({ format: 'vault-backup-v2', username: S.username, salt: S.salt, kdf: S.kdf, wrap: S.wrap, blob })], { type: 'application/json' });
+  const file = new Blob([JSON.stringify({ format: 'vault-backup-v2', at: Date.now(), build: BUILD, username: S.username, salt: S.salt, kdf: S.kdf, wrap: S.wrap, blob })], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(file);
   a.download = `vault-backup-${new Date().toISOString().slice(0, 10)}.json`;
@@ -2652,6 +2655,108 @@ $('importBtn').addEventListener('click', async () => {
     $('importPass').value = '';
     $('importBtn').disabled = false;
   }
+});
+
+/* ---------- Privacy and recovery ---------- */
+
+// Opens a backup file exactly as a restore would, but changes nothing. It proves the file and its password work.
+async function openBackup(file, password) {
+  const b = JSON.parse(await file.text());
+  if (b.format !== 'vault-backup-v1' && b.format !== 'vault-backup-v2') throw new Error('format');
+  const keys = await core.deriveKeys(password, b.salt, b.kdf, await secretFor(S.username));
+  const raw = b.wrap ? await core.unwrapKey(keys.kek, b.username, b.wrap) : keys.legacyRaw;
+  return { items: await core.decryptVault(await core.importVaultKey(raw), b.username, b.blob), at: Number.isFinite(b.at) ? b.at : 0 };
+}
+const readStamp = (k) => { try { return parseInt(localStorage.getItem(k), 10) || 0; } catch { return 0; } };
+function renderDrill() {
+  const at = readStamp('drillAt');
+  $('drillLast').textContent = at ? `Last tested on this device: ${new Date(at).toLocaleDateString(undefined, { dateStyle: 'medium' })}.` : 'No backup has been tested on this device yet.';
+}
+renderDrill();
+$('drillBtn').addEventListener('click', async () => {
+  const msg = $('importMsg');
+  msg.className = 'msg';
+  msg.textContent = '';
+  const file = $('importFile').files[0];
+  if (!file || !$('importPass').value) { msg.textContent = 'Choose a backup file and enter its master password.'; return; }
+  $('drillBtn').disabled = true;
+  try {
+    const b = await openBackup(file, $('importPass').value);
+    const c = core.compareBackup(S.items, b.items);
+    try { localStorage.setItem('drillAt', String(Date.now())); } catch { /* storage blocked */ }
+    authed(() => api('note', { e: 'backup_drill' })).catch(() => {});
+    msg.className = 'msg ok';
+    msg.textContent = `This backup opens. It holds ${c.entries} ${c.entries === 1 ? 'entry' : 'entries'}`
+      + (b.at ? `, made on ${new Date(b.at).toLocaleDateString(undefined, { dateStyle: 'medium' })}` : '')
+      + `. Against your vault now: ${c.same} identical, ${c.changed} changed since, ${c.onlyInBackup} only in the backup, ${c.onlyInVault} only in your vault. Nothing was changed.`;
+    renderDrill();
+  } catch {
+    msg.textContent = 'This backup did not open. Check the file and the master password it was made with. If it still fails, make a fresh backup.';
+  } finally {
+    $('importPass').value = '';
+    $('drillBtn').disabled = false;
+  }
+});
+
+$('dataBtn').addEventListener('click', async () => {
+  const btn = $('dataBtn');
+  btn.disabled = true;
+  try {
+    const [account, devs, log, hist] = await Promise.all([authed(() => api('account')), authed(() => api('devices')), authed(() => api('log')), authed(() => api('history'))]);
+    if (!S.encKey) return;
+    const data = core.accountDataFile({ username: S.username, account, devices: devs.devices, log: log.entries, versions: hist.versions, items: S.items, kdf: S.kdf, policy: core.normalizePolicy(account.policy), now: Date.now(), build: BUILD });
+    download(`vault-account-data-${logStamp()}.json`, JSON.stringify(data, null, 2) + '\n', 'application/json');
+    authed(() => api('note', { e: 'export_data' })).catch(() => {});
+    toast('Account data downloaded');
+  } catch (e) {
+    toast(e.offline ? 'You are offline. This needs the server.' : 'Could not collect the account data. Try again.');
+  }
+  btn.disabled = false;
+});
+
+// Two taps each: the first checks the master password, the second does it. Either resets after a few seconds.
+function twoStep(btn, label, warn, check, run) {
+  let ready = null;
+  let timer = 0;
+  const reset = () => { ready = null; clearTimeout(timer); btn.textContent = label; btn.disabled = false; };
+  btn.addEventListener('click', async () => {
+    if (ready) { const r = ready; reset(); btn.disabled = true; try { await run(r); } finally { btn.disabled = false; } return; }
+    btn.disabled = true;
+    try { ready = await check(); } catch { ready = null; }
+    btn.disabled = false;
+    if (!ready) return;
+    btn.textContent = warn;
+    timer = setTimeout(reset, 8000);
+  });
+  return reset;
+}
+const sayErr = (el, e) => { el.className = 'msg'; el.textContent = ERRORS[e.message] || (e.offline ? 'You are offline. This needs the server.' : 'That did not work. Try again.'); };
+twoStep($('plainBtn'), 'Export passwords, unencrypted', 'The file will not be encrypted. Tap again to export', async () => {
+  $('plainMsg').textContent = '';
+  try { await confirmMaster($('plainPass').value); return true; } catch (e) { sayErr($('plainMsg'), e); return null; }
+}, async () => {
+  $('plainPass').value = '';
+  if (!S.encKey) return;
+  const n = live().length;
+  download(`vault-passwords-${logStamp()}.csv`, core.itemsToCsv(S.items), 'text/csv');
+  authed(() => api('note', { e: 'export_plain' })).catch(() => {});
+  $('plainMsg').className = 'msg ok';
+  $('plainMsg').textContent = `Exported ${n} ${n === 1 ? 'entry' : 'entries'}. Delete the file as soon as you have imported it elsewhere, and empty the trash.`;
+});
+twoStep($('delBtn'), 'Delete account', 'Everything will be erased for good. Tap again to delete', async () => {
+  $('delMsg').className = 'msg';
+  $('delMsg').textContent = '';
+  if ($('delName').value.trim().toLowerCase() !== S.username) { $('delMsg').textContent = 'Type your username exactly to confirm.'; return null; }
+  try { return (await confirmMaster($('delPass').value)).keys.auth; } catch (e) { sayErr($('delMsg'), e); return null; }
+}, async (auth) => {
+  try {
+    await authed(() => api('account_delete', { auth, confirm: S.username }));
+  } catch (e) { sayErr($('delMsg'), e); return; }
+  $('delName').value = '';
+  $('delPass').value = '';
+  try { for (const k of ['backupAt', 'drillAt']) localStorage.removeItem(k); } catch { /* storage blocked */ }
+  renderDrill();
+  await wipeDevice('Your account was deleted, with everything the server held for it.');
 });
 
 let signOutArmed = false;

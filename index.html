@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="vault-build" content="39">
+<meta name="vault-build" content="40">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://api.pwnedpasswords.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
@@ -419,8 +419,12 @@
         <label>Master password of that backup
           <input id="importPass" type="password" autocomplete="off">
         </label>
-        <button id="importBtn" class="btn" type="button">Merge backup into vault</button>
+        <div class="row wrap">
+          <button id="importBtn" class="btn" type="button">Merge backup into vault</button>
+          <button id="drillBtn" class="btn" type="button">Test this backup</button>
+        </div>
         <p id="importMsg" class="msg"></p>
+        <p class="muted">Test opens the file and compares it with your vault without changing anything. It proves the backup would restore. <span id="drillLast"></span></p>
       </details>
       <details class="card fold" name="settings">
         <summary><h3>Import passwords</h3><span class="fold-sub">From Google, Safari, Firefox and others</span></summary>
@@ -437,6 +441,28 @@
         <p class="muted">The server keeps earlier encrypted copies of your vault: the last 5 saves, then older ones about an hour apart, up to 35. Going back never destroys anything. Entries added since then move to Recently deleted, and the copy you leave is kept here too.</p>
         <div id="histList" class="log"></div>
         <p id="histMsg" class="muted"></p>
+      </details>
+      <details id="privFold" class="card fold" name="settings">
+        <summary><h3>Your data and privacy</h3><span class="fold-sub">Export everything or delete the account</span></summary>
+        <p class="muted">Download a readable copy of everything the server stores about this account: settings, devices, access log and the list of saved versions. It holds no passwords.</p>
+        <button id="dataBtn" class="btn" type="button">Download my account data</button>
+        <hr>
+        <p class="muted">To move to another password manager, export every entry as a plain CSV. The file is not encrypted: anyone who opens it can read every password.</p>
+        <label>Master password
+          <input id="plainPass" type="password" autocomplete="off">
+        </label>
+        <button id="plainBtn" class="btn" type="button">Export passwords, unencrypted</button>
+        <p id="plainMsg" class="msg"></p>
+        <hr>
+        <p class="muted">Delete this account and everything the server holds for it: the vault, its earlier versions, devices and access log. This cannot be undone. Download an encrypted backup first if there is any chance you will want it back.</p>
+        <label>Type your username to confirm
+          <input id="delName" type="text" autocomplete="off" autocapitalize="none" spellcheck="false">
+        </label>
+        <label>Master password
+          <input id="delPass" type="password" autocomplete="off">
+        </label>
+        <button id="delBtn" class="btn danger" type="button">Delete account</button>
+        <p id="delMsg" class="msg"></p>
       </details>
     </section>
   </div>

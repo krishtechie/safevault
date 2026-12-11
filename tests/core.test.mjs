@@ -707,7 +707,7 @@ const strongFacts = () => ({
   health: { leaked: 0, weak: 0, reused: 0, checked: 40 }, breachAt: NOW - 2 * DAYMS,
   sites: { loaded: true, high: 0, check: 0 }, policy: { at: 1, text: 'at least 14 characters, no expiry', pct: 100 }, sk: true, totp: true, keys: 2, backup: 10, recovery: true, lockMin: 5, prot: 3,
   kdf: { alg: 'argon2id', m: 65536, t: 3, p: 1, sk: 1 }, https: true,
-  log: { state: 'ok', checked: 120, head: { n: 120, h: 'x' }, failed7: 1, blocked7: 0 }, versions: 6, backupAt: NOW - 3 * DAYMS,
+  log: { state: 'ok', checked: 120, head: { n: 120, h: 'x' }, failed7: 1, blocked7: 0 }, versions: 6, backupAt: NOW - 3 * DAYMS, drillAt: NOW - 5 * DAYMS,
 });
 const statusOf = (p, id) => p.controls.find((c) => c.id === id).status;
 
@@ -741,7 +741,7 @@ test('each weakness moves exactly its own control', () => {
     ['DE-2', { alerts: false }, 'fail'], ['DE-3', { breachAt: NOW - 45 * DAYMS }, 'warn'],
     ['DE-4', { log: { state: 'ok', checked: 5, head: { n: 5 }, failed7: 9, blocked7: 1 } }, 'warn'],
     ['RS-2', { backup: 2 }, 'warn'], ['RS-2', { backup: 0 }, 'fail'], ['RC-1', { recovery: false }, 'fail'],
-    ['RC-2', { versions: 0 }, 'warn'], ['RC-3', { backupAt: 0 }, 'warn'], ['RC-3', { backupAt: NOW - 40 * DAYMS }, 'warn'],
+    ['RC-2', { versions: 0 }, 'warn'], ['RC-3', { backupAt: 0 }, 'warn'], ['RC-3', { backupAt: NOW - 40 * DAYMS }, 'warn'], ['RC-4', { drillAt: 0 }, 'warn'], ['RC-4', { drillAt: NOW - 100 * DAYMS }, 'warn'],
   ];
   const base = core.assessPosture(strongFacts(), NOW);
   for (const [id, change, want] of cases) {
@@ -822,7 +822,7 @@ test('a control shows its goal when met and the finding when not, so the heading
   const ok = core.assessPosture(strongFacts(), NOW);
   for (const c of ok.controls) assert.equal(c.shown, c.title, c.id);
   const bad = core.assessPosture({ ...strongFacts(), reg: true, alerts: false, sk: false, totp: false, keys: 0, backup: 0, recovery: false, prot: 0, lockMin: 0, https: false,
-    versions: 0, backupAt: 0, breachAt: NOW - 45 * DAYMS, kdf: { alg: 'argon2id', m: 19456, t: 2 },
+    versions: 0, backupAt: 0, drillAt: 0, breachAt: NOW - 45 * DAYMS, kdf: { alg: 'argon2id', m: 19456, t: 2 },
     policy: { at: 0, text: 'x', pct: 10 }, sites: { loaded: true, high: 1, check: 0 }, health: { leaked: 2, weak: 1, reused: 2, checked: 40 }, log: { state: 'broken', at: 3, checked: 9, failed7: 5, blocked7: 2 } }, NOW);
   for (const c of bad.controls.filter((x) => ['warn', 'fail'].includes(x.status))) {
     assert.notEqual(c.shown, c.title, c.id);
@@ -1050,4 +1050,71 @@ test('posture lists the pipeline checks as something to confirm by hand, outside
   const c = p.controls.find((x) => x.id === 'PR-8');
   assert.deepEqual([c.status, c.ref, c.fn], ['manual', 'PR.PS', 'PR']);
   assert.equal(p.score, 100);
+});
+
+/* ---------- Privacy and recovery ---------- */
+
+test('plain export: every live entry, values exactly as stored, and it reads back in through the importer', () => {
+  const items = [
+    { id: 'a', title: 'Bank, "main"', username: 'me@x.com', password: '=SUM(1)"\'x', url: 'https://bank.test', notes: 'line one\nline two', totp: 'JBSWY3DPEHPK3PXP', tags: ['money', 'home'], updatedAt: 1 },
+    { id: 'b', title: 'alpha', username: 'u', password: 'p,w;d', url: '', notes: '', updatedAt: 1 },
+    { id: 'c', title: 'Trashed', username: 'u', password: 'x', trashedAt: 5, updatedAt: 1 },
+    { id: 'd', title: 'Gone', username: 'u', password: 'x', deleted: true, updatedAt: 1 },
+  ];
+  const csv = core.itemsToCsv(items);
+  assert.ok(csv.startsWith('name,url,username,password,note,totp,tags\r\n'));
+  assert.ok(!csv.includes('Trashed') && !csv.includes('Gone'));
+  assert.ok(csv.includes('"=SUM(1)""\'x"'), 'a password is never altered');
+  const back = core.importCsv(csv, []);
+  const got = Object.fromEntries(back.items.map((it) => [it.title, it]));
+  assert.deepEqual(Object.keys(got).sort(), ['Bank, "main"', 'alpha']);
+  const bank = got['Bank, "main"'];
+  assert.deepEqual([bank.username, bank.password, bank.url, bank.notes, bank.totp, bank.tags], ['me@x.com', '=SUM(1)"\'x', 'https://bank.test/', 'line one\nline two', 'JBSWY3DPEHPK3PXP', ['money', 'home']]);
+  assert.equal(got.alpha.password, 'p,w;d');
+  assert.equal(core.itemsToCsv([]), 'name,url,username,password,note,totp,tags\r\n');
+});
+
+test('backup test: reports what the backup holds against the vault without changing either', () => {
+  const e = (id, o = {}) => ({ id, title: id, username: 'u', password: 'p-' + id, url: '', notes: '', updatedAt: 1, ...o });
+  const vault = [e('same'), e('edited', { password: 'new' }), e('newer'), e('binned', { trashedAt: 5 })];
+  const backup = [e('same'), e('edited'), e('lost'), e('binned'), e('dead', { deleted: true })];
+  const before = JSON.stringify([vault, backup]);
+  assert.deepEqual(core.compareBackup(vault, backup), { entries: 4, same: 1, changed: 1, onlyInBackup: 2, onlyInVault: 1 });
+  assert.equal(JSON.stringify([vault, backup]), before);
+  assert.deepEqual(core.compareBackup([], []), { entries: 0, same: 0, changed: 0, onlyInBackup: 0, onlyInVault: 0 });
+});
+
+test('account data file: readable, complete, and free of anything secret', () => {
+  const items = [{ id: 'a', title: 'Bank', username: 'me@x.com', password: 'SUPER-SECRET-PW', notes: 'SECRET-NOTE', totp: 'JBSWY3DPEHPK3PXP', updatedAt: 1 }, { id: 'b', title: 'x', password: 'y', trashedAt: 3, updatedAt: 1 }];
+  const f = core.accountDataFile({
+    username: 'alice', now: NOW, build: '40', items, kdf: { alg: 'argon2id', m: 65536, t: 3, p: 1, sk: 1 }, policy: core.normalizePolicy({ at: 1700000000 }),
+    account: { totp: true, backup: 7, recovery: true, keys: [{ id: 'KEYID-SECRET', name: 'iPhone', at: 1700000000, last: 0 }], wrap: 'WRAP-SECRET' },
+    devices: [{ id: 'DEVICE-ID-SECRET', name: 'Mac', ua: 'Chrome on macOS', first: 1700000000, last: 1700000500, current: true, pin: true }],
+    log: [{ n: 4, t: 1700000100, e: 'login_ok', ip: '203.0.113.5', ua: 'Chrome', s: 'account', h: 'abc', p: 'PREV' }, { t: 1700000200, e: 'login_fail', ip: '198.51.100.9', s: 'server', u: 'someone-else' }],
+    versions: [{ rev: 12, at: 1700000300, size: 4096 }],
+  });
+  const text = JSON.stringify(f);
+  for (const secret of ['SUPER-SECRET-PW', 'SECRET-NOTE', 'JBSWY3DPEHPK3PXP', 'WRAP-SECRET', 'KEYID-SECRET', 'DEVICE-ID-SECRET', 'someone-else', '198.51.100.9', 'me@x.com']) assert.ok(!text.includes(secret), secret);
+  assert.equal(f.format, 'vault-account-data-v1');
+  assert.deepEqual([f.account.username, f.account.twoFactor, f.account.backupCodesLeft, f.account.recoveryKeySet, f.account.secretKeyOn], ['alice', true, 7, true, true]);
+  assert.deepEqual(f.account.securityKeys, [{ name: 'iPhone', added: '2023-11-14T22:13:20.000Z', lastUsed: null }]);
+  assert.deepEqual(f.account.keyDerivation, { algorithm: 'argon2id', memoryKiB: 65536, passes: 3, parallelism: 1 });
+  assert.equal(f.account.passwordRules.minLength, 14);
+  assert.deepEqual(f.devices, [{ name: 'Mac', browser: 'Chrome on macOS', firstSeen: '2023-11-14T22:13:20.000Z', lastSeen: '2023-11-14T22:21:40.000Z', thisDevice: true, pin: true }]);
+  assert.equal(f.accessLog.length, 1);
+  assert.deepEqual([f.accessLog[0].number, f.accessLog[0].event, f.accessLog[0].label, f.accessLog[0].ip, f.accessLog[0].fingerprint], [4, 'login_ok', core.LOG_EVENTS.login_ok[0], '203.0.113.5', 'abc']);
+  assert.deepEqual(f.versionHistory, [{ revision: 12, saved: '2023-11-14T22:18:20.000Z', bytes: 4096 }]);
+  assert.deepEqual([f.vault.entries, f.vault.inRecentlyDeleted], [1, 1]);
+  assert.ok(f.storedOnServer.length >= 4 && f.about.includes('not in this file'));
+  const empty = core.accountDataFile({ username: 'bob', now: NOW, build: '40' });
+  assert.deepEqual([empty.devices, empty.accessLog, empty.versionHistory, empty.vault.entries, empty.account.keyDerivation], [[], [], [], 0, null]);
+});
+
+test('posture: a backup test within 90 days passes, and export and erasure are listed as built in', () => {
+  const p = core.assessPosture(strongFacts(), NOW);
+  const c = (id) => p.controls.find((x) => x.id === id);
+  assert.deepEqual([c('RC-4').status, c('RC-5').status, c('RC-4').fix], ['pass', 'builtin', 'drillBtn']);
+  assert.match(c('RC-4').evidence, /5 days ago/);
+  assert.equal(core.assessPosture({ ...strongFacts(), drillAt: 0 }, NOW).controls.find((x) => x.id === 'RC-4').shown, 'No backup has been test-opened lately');
+  for (const e of ['export_plain', 'export_data', 'backup_drill', 'account_deleted']) assert.ok(core.LOG_EVENTS[e], e);
 });

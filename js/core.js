@@ -617,6 +617,10 @@ export const LOG_EVENTS = Object.freeze({
   sk_off: ['Secret key turned off', 'change'],
   device_off_all: ['All other devices signed out', 'change'],
   policy_set: ['Password rules changed', 'change'],
+  export_plain: ['Passwords exported as a plain file', 'change'],
+  export_data: ['Account data file downloaded', 'ok'],
+  backup_drill: ['Backup test-opened', 'ok'],
+  account_deleted: ['Account deleted', 'change'],
   gate_fail: ['Wrong answer at a protected entry', 'fail'],
   key_add: ['Security key added', 'change'],
   key_remove: ['Security key removed', 'change'],
@@ -930,6 +934,69 @@ export function changeFirst(items, breach = {}, matches = [], limit = 10, minLen
   return [...score.values()].sort((a, b) => b.score - a.score || String(a.it.title).localeCompare(String(b.it.title))).slice(0, limit);
 }
 
+/* ---------- Privacy and recovery ---------- */
+
+// Every saved entry as a plain CSV, for moving to another password manager. The columns are ones that this app and
+// the common managers read back. Values are written exactly as stored: a password must not be altered to suit a
+// spreadsheet, so this file is for importing, not for opening in one.
+export const EXPORT_COLUMNS = ['name', 'url', 'username', 'password', 'note', 'totp', 'tags'];
+export function itemsToCsv(items) {
+  const cell = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  const rows = items.filter((it) => !it.deleted && !it.trashedAt)
+    .sort((a, b) => String(a.title).localeCompare(String(b.title), undefined, { sensitivity: 'base' }))
+    .map((it) => [it.title, it.url, it.username, it.password, it.notes, it.totp, (it.tags || []).join(',')].map(cell).join(','));
+  return [EXPORT_COLUMNS.join(','), ...rows].join('\r\n') + '\r\n';
+}
+
+// What a test-opened backup holds, set against the vault as it is now. Nothing is changed by this.
+export function compareBackup(current, backup) {
+  const alive = (list) => list.filter((it) => !it.deleted && !it.trashedAt);
+  const now = new Map(alive(current).map((it) => [it.id, it]));
+  const then = new Map(alive(backup).map((it) => [it.id, it]));
+  let same = 0;
+  let changed = 0;
+  for (const [id, it] of then) {
+    const cur = now.get(id);
+    if (!cur) continue;
+    if (['title', 'username', 'password', 'url', 'notes', 'totp'].every((k) => (cur[k] || '') === (it[k] || ''))) same++; else changed++;
+  }
+  return { entries: then.size, same, changed, onlyInBackup: [...then.keys()].filter((id) => !now.has(id)).length, onlyInVault: [...now.keys()].filter((id) => !then.has(id)).length };
+}
+
+// Everything the server holds about the account, in one readable file. It never contains a password, a key,
+// a code or the vault's contents: those exist only encrypted, and the encrypted backup is the way to take them.
+export function accountDataFile({ username, account, devices, log, versions, items, kdf, policy, now, build }) {
+  const iso = (sec) => (sec ? new Date(sec * 1000).toISOString() : null);
+  const a = account || {};
+  return {
+    format: 'vault-account-data-v1',
+    generated: new Date(now).toISOString(),
+    appBuild: String(build),
+    about: 'A copy of what the server stores about this account. Passwords and all other vault contents are stored only in encrypted form and are not in this file; use "Download encrypted backup" for those.',
+    account: {
+      username,
+      twoFactor: !!a.totp,
+      backupCodesLeft: a.totp ? (a.backup || 0) : 0,
+      securityKeys: (a.keys || []).map((k) => ({ name: k.name || '', added: iso(k.at), lastUsed: iso(k.last) })),
+      recoveryKeySet: !!a.recovery,
+      secretKeyOn: !!(kdf && kdf.sk),
+      keyDerivation: kdf ? { algorithm: kdf.alg, memoryKiB: kdf.m, passes: kdf.t, parallelism: kdf.p } : null,
+      passwordRules: policy ? { minLength: policy.minLen, noReuse: policy.reuse, notLeaked: policy.leaked, changedAfterSiteBreach: policy.sites, maxAgeDays: policy.maxAgeDays, saved: policy.at ? iso(policy.at) : null } : null,
+    },
+    devices: (devices || []).map((d) => ({ name: d.name || '', browser: d.ua || '', firstSeen: iso(d.first), lastSeen: iso(d.last), thisDevice: !!d.current, pin: !!d.pin })),
+    accessLog: (log || []).filter((e) => e.s !== 'server').map((e) => ({ number: e.n ?? null, time: iso(e.t), event: e.e, label: (LOG_EVENTS[e.e] || [e.e])[0], ip: e.ip || '', browser: e.ua || '', place: e.where || '', fingerprint: e.h || null })),
+    versionHistory: (versions || []).map((v) => ({ revision: v.rev, saved: iso(v.at), bytes: v.size })),
+    vault: { entries: (items || []).filter((it) => !it.deleted && !it.trashedAt).length, inRecentlyDeleted: (items || []).filter((it) => !it.deleted && it.trashedAt).length, storedAs: 'AES-256-GCM encrypted blob; the server cannot read it' },
+    storedOnServer: [
+      'Account record: username, a verifier for the master sign-in (not the password), key-derivation settings, the wrapped vault key, two-factor settings, devices, password rules',
+      'Encrypted vault and up to 35 earlier encrypted versions',
+      'Access log: time, event, IP address and browser for each sign-in and change',
+      'A PIN record per device that has a PIN (half of a key; useless without the device)',
+    ],
+    storedOnThisDeviceOnly: ['Unlocked vault while open', 'Quick-unlock data (PIN half, Face ID or Touch ID handle)', 'Secret key, if turned on', 'Breach check results, last backup date'],
+  };
+}
+
 /* ---------- Clean up ---------- */
 
 // Finds entries saved more than once. Two entries are the same account when they share a website (or, with no
@@ -1128,6 +1195,7 @@ const POSTURE_ISSUE = {
   'RC-1': 'No recovery key',
   'RC-2': 'No earlier version kept yet',
   'RC-3': 'No recent backup download',
+  'RC-4': 'No backup has been test-opened lately',
 };
 
 export function assessPosture(f, now = Date.now()) {
@@ -1224,6 +1292,11 @@ export function assessPosture(f, now = Date.now()) {
   const oldBackup = !f.backupAt || now - f.backupAt > 30 * DAY;
   add('RC-3', 'RC.RP', 'An encrypted backup was downloaded recently', oldBackup ? 'warn' : 'pass',
     f.backupAt ? `Last downloaded on this device ${days(f.backupAt) === 0 ? 'today' : plural(days(f.backupAt), 'day') + ' ago'}.` + (oldBackup ? ' Download a fresh one.' : '') : 'No backup has been downloaded on this device.', 'exportBtn');
+
+  const oldDrill = !f.drillAt || now - f.drillAt > 90 * DAY;
+  add('RC-4', 'RC.RP', 'A backup has been test-opened recently', oldDrill ? 'warn' : 'pass',
+    f.drillAt ? `A backup was last test-opened on this device ${days(f.drillAt) === 0 ? 'today' : plural(days(f.drillAt), 'day') + ' ago'}.` + (oldDrill ? ' Test one at least every 90 days.' : '') : 'No backup has been test-opened on this device, so it is not proven that one restores.', 'drillBtn');
+  add('RC-5', 'RC.RP', 'Account data can be exported and erased', 'builtin', 'Everything the server holds can be downloaded as one file, passwords can be exported for another manager, and the account can be deleted with all its data.', 'dataBtn');
 
   // `title` states the goal ("No saved password is known to be leaked"), which reads as a contradiction beside a
   // failing status. `shown` is what the app displays: the goal when it is met, the finding when it is not.

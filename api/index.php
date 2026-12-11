@@ -37,13 +37,13 @@ if ($dataDir === '' || strlen($secret) < 32 || str_contains($secret, 'CHANGE_ME'
     || strlen($invite) < 12 || str_contains($invite, 'CHANGE_ME')) {
     fail(500, 'not_configured');
 }
-foreach (['', '/users', '/vaults', '/throttle', '/sessions', '/pins', '/logs', '/geo', '/history'] as $sub) {
+foreach (['', '/users', '/vaults', '/throttle', '/sessions', '/pins', '/logs', '/geo', '/history', '/gone'] as $sub) {
     if (!is_dir($dataDir . $sub) && !@mkdir($dataDir . $sub, 0700, true)) fail(500, 'data_dir_unwritable');
 }
 // Housekeeping, on roughly one request in forty: remove attempt counters and location answers that have
 // expired, so the data folder cannot grow without limit under a flood of junk sign-in attempts.
 if (random_int(1, 40) === 1) {
-    foreach (['throttle' => 7200, 'geo' => 32 * 86400] as $sub => $maxAge) {
+    foreach (['throttle' => 7200, 'geo' => 32 * 86400, 'gone' => 90 * 86400] as $sub => $maxAge) {
         foreach (glob("$dataDir/$sub/*") ?: [] as $old) {
             if ((int)@filemtime($old) < time() - $maxAge) @unlink($old);
         }
@@ -275,6 +275,10 @@ const ALERT_EVENTS = [
     'device_refused' => 'A signed-out device tried to connect and was refused',
     'device_off'     => 'A device was signed out from another device',
     'device_off_all' => 'All other devices were signed out',
+    'export_plain'   => 'Passwords were exported as a plain file',
+    'export_data'    => 'The account data file was downloaded',
+    'backup_drill'   => 'A backup was test-opened',
+    'account_deleted' => 'The account was deleted',
     'gate_fail'      => 'A wrong answer was given at a protected entry',
     'login_blocked'  => 'Sign-in was blocked after 5 wrong attempts',
     'pin_locked'     => 'A PIN was turned off after 3 wrong tries',
@@ -290,7 +294,7 @@ const ALERT_EVENTS = [
     'key_used'       => 'A new device was approved with a security key',
     'key_fail'       => 'A security key check failed',
 ];
-const ALERT_SMART = ['device_new', 'device_off_all', 'rekey', 'sk_on', 'sk_off', 'recover_ok', 'totp_off', 'recovery_clear', 'login_blocked', 'recover_blocked'];
+const ALERT_SMART = ['device_new', 'device_off_all', 'rekey', 'sk_on', 'sk_off', 'recover_ok', 'totp_off', 'recovery_clear', 'login_blocked', 'recover_blocked', 'export_plain', 'account_deleted'];
 // Which colour the notice carries: green for a normal sign-in, red for a failed or refused attempt, amber for a change.
 const ALERT_TONES = [
     'login_ok' => 'ok', 'device_new' => 'new', 'backup_used' => 'fail',
@@ -322,6 +326,8 @@ const ALERT_BODY = [
     'totp_off'        => 'Two-factor sign-in was just turned off. A new device no longer needs an authenticator code.',
     'device_off_all'  => 'Every other device was just signed out of your vault. Each one erases its copy the next time it connects, and will need your full sign-in to come back.',
     'recovery_clear'  => 'The recovery key for your vault was just removed. The old key no longer works.',
+    'export_plain'    => 'Every password in your vault was just exported to a plain, unencrypted file on one of your devices. If this was you, delete that file as soon as you are done with it.',
+    'account_deleted' => 'Your vault account was just deleted, with its vault, version history, devices and access log. This cannot be undone on the server. A backup file you downloaded earlier still opens with its master password.',
     'login_blocked'   => 'Wrong sign-in details were entered 5 times in a row, so sign-in from that network is paused for 15 minutes.',
     'recover_blocked' => 'A wrong recovery key was entered 5 times in a row, so recovery from that network is paused for 15 minutes.',
 ];
@@ -868,6 +874,7 @@ case 'POST register': {
     ], JSON_UNESCAPED_SLASHES));
     fclose($h);
     @chmod($userFile($u), 0600);
+    @unlink("$dataDir/gone/$u.json"); // a name registered afresh owes nothing to an account that once had it
     write_json($vaultFile($u), ['rev' => 1, 'blob' => $body['blob'], 'updated' => time()]);
     sign_in($u, 0);
     $touchDevice($u);
@@ -878,6 +885,9 @@ case 'POST register': {
 case 'POST login': {
     $u = valid_username($body['username'] ?? null) ?? fail(400, 'bad_username');
     $user = read_json($userFile($u));
+    // A device that belonged to an account since deleted is told so, and the app on it erases its copy.
+    // Only those devices get this answer; to anyone else a deleted name looks like any unknown one.
+    if (!$user && $dh !== null && in_array($dh, read_json("$dataDir/gone/$u.json")['devices'] ?? [], true)) out(401, ['error' => 'account_deleted']);
     if (!$verify('login', $u, $body['auth'] ?? null, $user['auth_hash'] ?? null)) {
         $auditFail($u, 'login_fail', (bool)$user);
         fail(401, 'bad_credentials');
@@ -1469,6 +1479,32 @@ case 'GET log': {
     out(200, ['entries' => $entries, 'ip' => $ip, 'owner' => $owner, 'keep' => $logKeep, 'where' => (object)$places['where'], 'geo' => $places['state']]);
 }
 
+case 'POST account_delete': {
+    // Erases the account and everything the server holds for it. Needs the master sign-in proof and the username
+    // typed out, so a borrowed unlocked device is not enough. The owner is emailed before anything is removed.
+    $u = require_user();
+    $user = read_json($userFile($u)) ?? fail(404, 'no_account');
+    if (!$verify('login', $u, $body['auth'] ?? null, $user['auth_hash'] ?? null)) fail(401, 'bad_credentials');
+    if (!is_string($body['confirm'] ?? null) || !hash_equals($u, strtolower(trim($body['confirm'])))) fail(400, 'confirm_mismatch');
+    $audit($u, 'account_deleted');
+    // Left behind for 90 days: the identifiers of the devices that were signed in, and nothing else, so that
+    // each of them can be told to erase its copy the next time it connects.
+    write_json("$dataDir/gone/$u.json", ['at' => time(), 'devices' => array_values(array_map('strval', array_keys($user['devices'] ?? [])))]);
+    foreach (glob($dataDir . '/pins/*.json') ?: [] as $f) {
+        $rec = read_json($f);
+        if (($rec['user'] ?? null) === $u) { @unlink($f); @unlink($f . '.lock'); }
+    }
+    foreach ($historyList($u) as $h) @unlink($h['file']);
+    foreach (glob($historyDir($u) . '/*') ?: [] as $f) @unlink($f);
+    @rmdir($historyDir($u));
+    foreach ([$vaultFile($u), $vaultFile($u) . '.prev', $vaultFile($u) . '.lock', "$dataDir/logs/$u.log", "$dataDir/logs/$u.log.lock", $userFile($u), $userFile($u) . '.lock'] as $f) @unlink($f);
+    // What remains is one line in the server-wide log saying that an account of this name was removed.
+    $audit('_server', 'account_deleted', $u, true);
+    $_SESSION = [];
+    session_destroy();
+    out(200, ['deleted' => true, 'left' => is_file($userFile($u)) || is_file($vaultFile($u))]);
+}
+
 case 'POST policy': {
     // The account's password rules. Not secret, so kept in the clear with the account: every device reads the same
     // rules, and each change is written to the access log.
@@ -1487,7 +1523,7 @@ case 'POST note': {
     // Events that happen only on the device (Face ID) are reported here so they appear in the log.
     $u = require_user();
     $e = (string)($body['e'] ?? '');
-    if (!in_array($e, ['bio_ok', 'bio_on', 'bio_off', 'rollback_seen', 'history_restore', 'gate_fail'], true)) fail(400, 'bad_event');
+    if (!in_array($e, ['bio_ok', 'bio_on', 'bio_off', 'rollback_seen', 'history_restore', 'gate_fail', 'export_plain', 'export_data', 'backup_drill'], true)) fail(400, 'bad_event');
     $audit($u, $e);
     out(200, ['ok' => true]);
 }
