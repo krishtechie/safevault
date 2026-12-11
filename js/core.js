@@ -1189,6 +1189,8 @@ export function assessPosture(f, now = Date.now()) {
     `Key from Argon2id, ${Math.round((k.m || 0) / 1024)} MiB, ${k.t || 0} passes. Data sealed with AES-256-GCM on the device.` + (strong ? '' : ' These settings are below the current default: change the master password to renew them.'), 'cpCur');
   add('PR-7', 'PR.DS', 'The connection to the server is encrypted', f.https ? 'pass' : 'fail', f.https ? 'The app was loaded over HTTPS.' : 'The app was not loaded over HTTPS.');
 
+  add('PR-8', 'PR.PS', 'The code is checked on every push', 'manual', 'Tests, a secret scan of the files and history, third-party file verification and code scanning run on GitHub for every push. Confirm the latest Security checks run there is green.');
+
   // Detect
   const lg = f.log;
   if (!lg) add('DE-1', 'DE.CM', 'The access log is intact', 'unknown', 'The access log could not be read.', 'logRefresh');

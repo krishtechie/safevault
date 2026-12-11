@@ -1,0 +1,32 @@
+{
+  "about": "Third-party files shipped with the app. Each one is pinned to an exact published version and to the SHA-256 of its contents. tests/supply-chain.test.mjs fails if a file here changes without this list changing, and tests/verify-vendor.mjs downloads each package from the registry and confirms the shipped file is byte-for-byte the published one.",
+  "files": [
+    {
+      "file": "vendor/argon2.umd.min.js",
+      "package": "hash-wasm",
+      "version": "4.13.0",
+      "registry": "https://registry.npmjs.org/hash-wasm/-/hash-wasm-4.13.0.tgz",
+      "path": "package/dist/argon2.umd.min.js",
+      "licence": "MIT",
+      "sha256": "acfe11b015852f593aaddc51116f71dc7850e4551e6b34d42c1f88cf39635f03"
+    },
+    {
+      "file": "vendor/qrcode.js",
+      "package": "qrcode-generator",
+      "version": "2.0.4",
+      "registry": "https://registry.npmjs.org/qrcode-generator/-/qrcode-generator-2.0.4.tgz",
+      "path": "package/dist/qrcode.js",
+      "licence": "MIT",
+      "sha256": "79ec86f82856005b1c887905cfccfcfbec3821ca61c7fd5a952faa5f778f791c"
+    },
+    {
+      "file": "vendor/wordlist.js",
+      "package": "EFF large wordlist",
+      "version": "2016",
+      "registry": null,
+      "path": null,
+      "licence": "CC BY 3.0 US",
+      "sha256": "ffba14546107724e4acbd93cea1d512ee644c580f7853fed8fe7804094026623"
+    }
+  ]
+}

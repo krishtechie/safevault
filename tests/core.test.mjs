@@ -1044,3 +1044,10 @@ test('clean up: moving many to Recently deleted skips protected and missing entr
   assert.equal(back[2].trashedAt, 3);
   assert.deepEqual(core.sanitizeItems(r.items).map((x) => x.id), items.map((x) => x.id));
 });
+
+test('posture lists the pipeline checks as something to confirm by hand, outside the score', () => {
+  const p = core.assessPosture(strongFacts(), NOW);
+  const c = p.controls.find((x) => x.id === 'PR-8');
+  assert.deepEqual([c.status, c.ref, c.fn], ['manual', 'PR.PS', 'PR']);
+  assert.equal(p.score, 100);
+});
