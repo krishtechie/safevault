@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="vault-build" content="40">
+<meta name="vault-build" content="41">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://api.pwnedpasswords.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
@@ -342,7 +342,7 @@
         <p id="bioMsg" class="msg"></p>
       </details>
       <details class="card fold" name="settings">
-        <summary><h3>Auto-lock <span id="stLock" class="state"></span></h3><span class="fold-sub">Lock timing and staying unlocked</span></summary>
+        <summary><h3>Auto-lock <span id="stLock" class="state"></span></h3><span class="fold-sub">Lock timing, clipboard and staying unlocked</span></summary>
         <label>Lock after inactivity
           <select id="lockMin">
             <option value="1">1 minute</option>
@@ -351,6 +351,15 @@
             <option value="30">30 minutes</option>
           </select>
         </label>
+        <label>Clear a copied password after
+          <select id="clipSec">
+            <option value="30">30 seconds</option>
+            <option value="60" selected>1 minute</option>
+            <option value="120">2 minutes</option>
+            <option value="300">5 minutes</option>
+          </select>
+        </label>
+        <p class="muted">A copied password or code is wiped from the clipboard after this time, as long as Vault is still open. Shorter is safer.</p>
         <label class="check"><input id="stayUnlocked" type="checkbox" checked> Stay unlocked when the page reloads</label>
         <p class="muted">Keeps the vault open through a refresh until the auto-lock time passes or you tap Lock. Turn this off on a shared computer.</p>
       </details>

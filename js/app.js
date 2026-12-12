@@ -8,7 +8,7 @@ const API = 'api/index.php';
 // The page and this script are published together. Right after an update a browser can hold one of them from
 // before; the missing parts would then stop the app from starting. When they do not match, fetch fresh copies
 // and reload, once.
-const BUILD = '40';
+const BUILD = '41';
 {
   const page = document.querySelector('meta[name="vault-build"]');
   let tried = false;
@@ -162,13 +162,21 @@ function toast(text, action = null) {
 }
 
 let clipTimer;
+// How long a copied password stays on the clipboard, chosen per device in Settings. Never unlimited.
+const CLIP_CHOICES = [30, 60, 120, 300];
+function clipSeconds() {
+  let v = 0;
+  try { v = parseInt(localStorage.getItem('clipSec'), 10); } catch { /* storage blocked */ }
+  return CLIP_CHOICES.includes(v) ? v : 60;
+}
 async function copy(text, label = 'Copied') {
   if (!text) return;
   try {
     await navigator.clipboard.writeText(text);
-    toast(label + '. Clipboard clears in 30s');
+    const sec = clipSeconds();
+    toast(`${label}. Clipboard clears in ${sec < 60 ? sec + 's' : sec / 60 + ' min'}`);
     clearTimeout(clipTimer);
-    clipTimer = setTimeout(() => navigator.clipboard.writeText('').catch(() => {}), 30000);
+    clipTimer = setTimeout(() => navigator.clipboard.writeText('').catch(() => {}), sec * 1000);
   } catch { toast('Could not copy'); }
 }
 
@@ -2135,6 +2143,8 @@ $('postCsv').addEventListener('click', () => {
 
 $('lockMin').value = String(parseInt(localStorage.getItem('lockMin'), 10) || 5);
 $('lockMin').addEventListener('change', () => { localStorage.setItem('lockMin', $('lockMin').value); renderAccount(); });
+$('clipSec').value = String(clipSeconds());
+$('clipSec').addEventListener('change', () => { try { localStorage.setItem('clipSec', $('clipSec').value); } catch { /* storage blocked */ } });
 
 $('stayUnlocked').checked = stayOn();
 $('stayUnlocked').addEventListener('change', () => {

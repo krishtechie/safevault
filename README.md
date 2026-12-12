@@ -51,7 +51,7 @@ Runs on ordinary shared hosting (PHP 8.1+, no database). The front end is plain 
 | Generator | `crypto.getRandomValues` with rejection sampling (no modulo bias). Random characters or EFF wordlist passphrases |
 | Field rules | Every entry field is validated (no hidden or control characters, usernames without spaces or markup, website addresses limited to http and https). Data read from the server or a backup is cleaned the same way before use |
 | Script injection | All text is written to the page as plain text, never as HTML. Combined with the Content Security Policy, pasted or imported markup cannot run |
-| Browser hardening | Strict Content Security Policy, no third-party scripts, no inline code, auto-lock, clipboard cleared after 30 seconds |
+| Browser hardening | Strict Content Security Policy, no third-party scripts, no inline code, auto-lock, clipboard cleared after a set time (1 minute by default, 30 seconds to 5 minutes) |
 | API hardening | Invite-only sign-up, login throttling, HttpOnly SameSite=Strict session cookie, cross-site requests rejected, account enumeration blocked, data folder forced outside the web root |
 
 ## Deploy (cPanel)
