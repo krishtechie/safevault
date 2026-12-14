@@ -71,12 +71,21 @@ $dh     = ($didRaw !== false && strlen($didRaw) === 16) ? substr(hash('sha256', 
 if (($_SERVER['HTTP_X_VAULT_CLIENT'] ?? '') !== '1') fail(400, 'bad_request');
 if (!in_array($method, ['GET', 'POST'], true)) fail(405, 'method_not_allowed');
 $origin = (string)($_SERVER['HTTP_ORIGIN'] ?? '');
+$fromExtension = false;
 if ($origin !== '') {
     $host = (string)($_SERVER['HTTP_HOST'] ?? '');
-    if (parse_url($origin, PHP_URL_HOST) . (parse_url($origin, PHP_URL_PORT) ? ':' . parse_url($origin, PHP_URL_PORT) : '') !== $host) {
+    // The owner's own browser extension may call this API. It is named here by its exact identifier, set in
+    // config.php; no other extension and no website is accepted.
+    $fromExtension = str_starts_with($origin, 'chrome-extension://') && in_array($origin, (array)($cfg['extension_origins'] ?? []), true);
+    if (!$fromExtension && parse_url($origin, PHP_URL_HOST) . (parse_url($origin, PHP_URL_PORT) ? ':' . parse_url($origin, PHP_URL_PORT) : '') !== $host) {
         fail(403, 'bad_origin');
     }
 }
+// The extension names its own session in a header (see start_session). Chrome sends the extension's origin with
+// its POSTs, which is checked above, but not with its GETs, so a GET carrying the header and no origin is taken as
+// the extension too. A website cannot send this header to another site: that needs a CORS approval this API never
+// gives. What protects the session is its name, a long random value only handed out at a sign-in from the extension.
+$headerSession = isset($_SERVER['HTTP_X_VAULT_SESSION']) && ($fromExtension || $origin === '');
 
 $body = [];
 if ($method === 'POST') {
@@ -204,6 +213,18 @@ function start_session(): void {
     ini_set('session.gc_divisor', '50');
     session_save_path($dataDir . '/sessions');
     session_name('vsid');
+    global $headerSession;
+    if ($headerSession) {
+        // The extension runs in the same browser as the website, so a cookie would be shared between the two and
+        // one would overwrite the other's sign-in. The extension therefore keeps its own session and names it in a
+        // header. Strict mode above means a name this server did not issue is replaced with a fresh one.
+        ini_set('session.use_cookies', '0');
+        ini_set('session.use_only_cookies', '0');
+        $sid = (string)($_SERVER['HTTP_X_VAULT_SESSION'] ?? '');
+        session_id(preg_match('/^[A-Za-z0-9,-]{22,128}$/', $sid) ? $sid : session_create_id());
+        session_start();
+        return;
+    }
     session_set_cookie_params([
         'lifetime' => 0,
         'path'     => rtrim(dirname(dirname($_SERVER['SCRIPT_NAME'] ?? '/api/index.php')), '/') . '/',
@@ -989,6 +1010,7 @@ case 'POST login': {
     $res = ['rev' => (int)($v['rev'] ?? 0), 'wrap' => $user['wrap'] ?? null, 'recovery' => !empty($user['rec']), 'totp' => !empty($user['totp'])];
     if ($newTrust !== null) $res['trust'] = $newTrust;
     if (($backupLeft ?? null) !== null) $res['backupLeft'] = $backupLeft;
+    if ($fromExtension) $res['sid'] = session_id(); // the extension's own session, sent back in a header (see start_session)
     out(200, $res);
 }
 

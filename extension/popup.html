@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Vault</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<header>
+  <img src="icons/icon-48.png" alt="" width="24" height="24">
+  <h1>Vault</h1>
+  <span class="grow"></span>
+  <button id="lockBtn" class="link" type="button" hidden>Lock</button>
+</header>
+
+<main id="setup" hidden>
+  <p class="muted">Connect this extension to your own Vault. Enter the address you open Vault at.</p>
+  <label>Vault address
+    <input id="base" type="url" placeholder="https://" autocomplete="off" spellcheck="false">
+  </label>
+  <button id="connectBtn" class="btn primary" type="button">Connect</button>
+  <p class="muted small">Chrome will ask to let the extension talk to that one address. It asks for no other site.</p>
+  <p id="setupMsg" class="msg" role="alert"></p>
+</main>
+
+<main id="locked" hidden>
+  <label>Username
+    <input id="user" type="text" autocomplete="off" autocapitalize="none" spellcheck="false">
+  </label>
+  <label>Master password
+    <input id="pass" type="password" autocomplete="off">
+  </label>
+  <label id="skField" hidden>Secret key
+    <input id="sk" type="text" autocomplete="off" spellcheck="false" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX">
+  </label>
+  <label id="codeField" hidden>Authenticator or backup code
+    <input id="code" type="text" inputmode="numeric" autocomplete="off">
+  </label>
+  <button id="unlockBtn" class="btn primary" type="button">Unlock</button>
+  <p id="lockMsg" class="msg" role="alert"></p>
+  <button id="forgetBtn" class="link small" type="button">Disconnect this extension</button>
+</main>
+
+<main id="open" hidden>
+  <p id="site" class="site"></p>
+  <p id="siteNote" class="muted small" hidden></p>
+  <input id="q" type="search" placeholder="Search all entries" autocomplete="off" aria-label="Search all entries">
+  <div id="confirm" class="confirm" hidden>
+    <p id="confirmText"></p>
+    <label id="confirmPassField" hidden>Master password
+      <input id="confirmPass" type="password" autocomplete="off">
+    </label>
+    <div class="row">
+      <button id="confirmNo" class="btn" type="button">Cancel</button>
+      <button id="confirmYes" class="btn primary" type="button">Fill anyway</button>
+    </div>
+    <p id="confirmMsg" class="msg" role="alert"></p>
+  </div>
+  <div id="list"></div>
+  <p id="empty" class="muted center" hidden></p>
+  <p id="status" class="status" role="status"></p>
+</main>
+
+<script src="vendor/argon2.umd.min.js"></script>
+<script type="module" src="popup.js"></script>
+</body>
+</html>

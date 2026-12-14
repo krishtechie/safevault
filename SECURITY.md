@@ -10,7 +10,7 @@ This is a one-person project, so replies are best effort. You can expect an ackn
 
 ## Scope
 
-In scope: the code in this repository, meaning the web app, the server API in `api/`, the service worker and the build of third-party files in `vendor/`.
+In scope: the code in this repository, meaning the web app, the server API in `api/`, the service worker, the browser extension in `extension/` and the build of third-party files in `vendor/`.
 
 Out of scope: the hosting provider, denial of service by flooding, and anything that needs a device that is already unlocked and in the attacker's hands.
 

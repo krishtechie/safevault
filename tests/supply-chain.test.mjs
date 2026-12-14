@@ -57,7 +57,7 @@ test('the content security policy stays strict', () => {
 
 test('the app code avoids the patterns that turn text into code or markup', () => {
   const banned = [/\beval\s*\(/, /\bnew\s+Function\s*\(/, /\.innerHTML\s*[+]?=/, /\.outerHTML\s*[+]?=/, /insertAdjacentHTML/, /document\.write/, /setTimeout\s*\(\s*['"`]/, /setInterval\s*\(\s*['"`]/, /\bimport\s*\(\s*[^'"`)]/];
-  for (const f of files.filter((x) => /^(js\/.*\.js|sw\.js)$/.test(x))) {
+  for (const f of files.filter((x) => /^(js\/.*\.js|sw\.js|extension\/[^/]+\.js)$/.test(x))) {
     const src = read(f);
     for (const re of banned) assert.ok(!re.test(src), `${f} uses ${re}`);
   }

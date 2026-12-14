@@ -79,6 +79,7 @@ jobs:
             paths-ignore:
               - vendor
               - tests
+              - extension/vendor
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: /language:javascript-typescript

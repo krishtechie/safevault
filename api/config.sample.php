@@ -33,6 +33,10 @@ return [
     // Optional. 'all' sends an email for every event in the Access log.
     // 'alert_level' => 'all',
 
+    // Optional. Lets the Vault browser extension (the extension/ folder of this repository) sign in to this server.
+    // The value is the extension's identifier as Chrome shows it on chrome://extensions. Leave it out if you do
+    // not use the extension: then no extension can call this API.
+    // 'extension_origins' => ['chrome-extension://abfocnjmhkmmfiekifgphpdeabeiodma'],
     // Optional. Where the list of breached websites comes from. The server downloads it once a day and the app compares
     // it with the websites saved in the vault, on the device. Set to false to turn this off.
     // 'breach_list_url' => 'https://haveibeenpwned.com/api/v3/breaches',
