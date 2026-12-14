@@ -1,9 +1,10 @@
 // The whole extension lives in this popup. It signs in to the person's own Vault server, decrypts the vault here with
 // the same code the app uses, and fills a sign-in form only when asked, and only in the tab being looked at.
-// It never changes the vault: this version reads and fills, nothing else.
+// The one place it changes the vault is change.js: adding a login or replacing a login's password.
 import * as core from './js/core.js';
 import { pageInfo, matchEntries, searchEntries, relation } from './match.js';
-import { fillLogin } from './fill.js';
+import { inPage } from './fill.js';
+import { findExisting, saveChange } from './change.js';
 
 core.setArgon2(globalThis.hashwasm.argon2id);
 
@@ -172,28 +173,31 @@ $('forgetBtn').addEventListener('click', async () => {
   await forget('', false);
 });
 
-// Picks up changes made in the app since the last unlock. The copy in memory stays usable if this fails.
-async function refresh() {
-  const get = () => api('vault', null, `&rev=${S.rev}`);
-  let v;
-  try { v = await get(); }
+// Runs a call, and if the server session has run out, signs in again quietly and runs it once more.
+async function authed(fn) {
+  try { return await fn(); }
   catch (e) {
-    if (e.message !== 'signed_out') return;
-    try {
-      sid = '';
-      sid = (await api('login', { username: S.username, auth: S.auth, trust: cfg.trust, auto: true })).sid || '';
-      S.sid = sid;
-      await chrome.storage.session.set({ S });
-      v = await get();
-    }
+    if (e.message !== 'signed_out' || !S) throw e;
+    sid = '';
+    try { sid = (await api('login', { username: S.username, auth: S.auth, trust: cfg.trust, auto: true })).sid || ''; }
     catch (e2) {
       if (e2.message === 'bad_credentials' || e2.message === 'totp_required') await lock('Your sign-in has changed. Unlock again.');
-      return;
+      throw e2;
     }
+    S.sid = sid;
+    await chrome.storage.session.set({ S });
+    return fn();
   }
+}
+const vaultKey = () => core.importVaultKey(core.b64.dec(S.vk));
+
+// Picks up changes made in the app since the last unlock. The copy in memory stays usable if this fails.
+async function refresh() {
+  let v;
+  try { v = await authed(() => api('vault', null, `&rev=${S.rev}`)); } catch { return; }
   if (!S || !v || v.unchanged || !v.blob) return;
   try {
-    items = await core.decryptVault(await core.importVaultKey(core.b64.dec(S.vk)), S.username, v.blob);
+    items = await core.decryptVault(await vaultKey(), S.username, v.blob);
     S.blob = v.blob;
     S.rev = v.rev;
     await chrome.storage.session.set({ S });
@@ -216,6 +220,8 @@ async function showOpen() {
   $('siteNote').hidden = !page.why;
   $('q').value = '';
   closeConfirm();
+  closeAdd();
+  $('addBtn').hidden = !page.ok;
   status('');
   render();
   refresh();
@@ -339,7 +345,7 @@ async function doFill(it) {
   if (!now || pageInfo(now.url || '').host !== page.host) { status('The page changed. Close this and open it again.', true); return; }
   let res;
   try {
-    [res] = await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: false }, world: 'ISOLATED', func: fillLogin, args: [it.username || '', it.password || ''] });
+    [res] = await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: false }, world: 'ISOLATED', func: inPage, args: ['fill', it.username || '', it.password || ''] });
   } catch {
     status('Chrome does not allow extensions on this page. Use the copy buttons.', true);
     return;
@@ -350,6 +356,107 @@ async function doFill(it) {
   else if (did === 'pass') status('Filled the password.');
   else status('No sign-in field found on this page. Use the copy buttons.', true);
 }
+
+/* ---------- Saving a login ---------- */
+
+const SAVE_ERRORS = {
+  need_title: 'Give it a name.',
+  bad_title: 'That name is too long or has characters that cannot be shown.',
+  need_password: 'Enter a password, or generate one.',
+  bad_password: 'That password is too long or has characters that cannot be shown.',
+  password_spaces: 'A password cannot start or end with a space.',
+  bad_username_field: 'A username cannot contain spaces, quotes or angle brackets.',
+  bad_url: 'This page has an address the vault cannot save.',
+  busy: 'Your vault is being changed on another device right now. Try again in a moment.',
+};
+let generated = false;
+const siteUrl = () => { try { return new URL(tab.url).origin + '/'; } catch { return ''; } };
+async function runInPage(action, username = '', password = '') {
+  try {
+    const [res] = await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: false }, world: 'ISOLATED', func: inPage, args: [action, username, password] });
+    return (res && res.result) || null;
+  } catch { return null; }
+}
+function closeAdd() {
+  $('addPanel').hidden = true;
+  $('addPass').value = '';
+  $('addPass').type = 'password';
+  $('addShow').textContent = 'Show';
+  $('addMsg').textContent = '';
+  generated = false;
+}
+function addState() {
+  const old = findExisting(items, siteUrl(), $('addUser').value);
+  $('addYes').textContent = old ? 'Update password' : 'Save';
+  $('addTitle').disabled = !!old;
+  if (old) $('addTitle').value = old.title;
+  $('addNote').textContent = old ? `This replaces the password saved for ${old.title}. The old one is kept in its history.` : 'Saved encrypted to your vault, like an entry made in the app.';
+  $('addFillRow').hidden = !generated;
+}
+$('addBtn').addEventListener('click', async () => {
+  if (!$('addPanel').hidden) { closeAdd(); return; }
+  closeConfirm();
+  status('');
+  const typed = (await runInPage('read')) || {};
+  $('addTitle').disabled = false;
+  $('addTitle').value = page.host;
+  $('addUser').value = typed.username || '';
+  $('addPass').value = typed.password || '';
+  $('addPanel').hidden = false;
+  addState();
+  ($('addUser').value ? ($('addPass').value ? $('addYes') : $('addPass')) : $('addUser')).focus();
+  touch();
+});
+$('addNo').addEventListener('click', closeAdd);
+$('addUser').addEventListener('input', addState);
+$('addPass').addEventListener('input', () => { generated = false; addState(); });
+$('addShow').addEventListener('click', () => {
+  const show = $('addPass').type === 'password';
+  $('addPass').type = show ? 'text' : 'password';
+  $('addShow').textContent = show ? 'Hide' : 'Show';
+});
+$('addGen').addEventListener('click', () => {
+  $('addPass').value = core.generatePassword({ length: 20, simple: true }).value;
+  $('addPass').type = 'text';
+  $('addShow').textContent = 'Hide';
+  generated = true;
+  $('addFill').checked = true;
+  addState();
+});
+async function doSave() {
+  const change = { title: $('addTitle').value, username: $('addUser').value, password: $('addPass').value, url: siteUrl() };
+  const fillAfter = generated && $('addFill').checked;
+  $('addYes').disabled = true;
+  $('addMsg').textContent = '';
+  let blob = '';
+  try {
+    const key = await vaultKey();
+    const r = await saveChange({
+      get: async () => { const v = await authed(() => api('vault')); return { rev: v.rev, items: await core.decryptVault(key, S.username, v.blob) }; },
+      put: async (baseRev, list) => { blob = await core.encryptVault(key, S.username, list); return authed(() => api('save', { baseRev, blob })); },
+    }, change);
+    items = r.items;
+    if (r.kind !== 'same') { S.blob = blob; S.rev = r.rev; }
+    await touch();
+    const name = (items.find((it) => it.id === r.id) || {}).title || 'this site';
+    closeAdd();
+    render();
+    let done = r.kind === 'added' ? 'Saved to your vault.' : r.kind === 'updated' ? `Password updated for ${name}.` : 'That password is already saved.';
+    if (fillAfter) {
+      const res = await runInPage('new', change.username.trim(), change.password);
+      done += res && res.filled === 'pass' ? ' It was put into the page.' : ' No new-password field was found on the page: use Pass to copy it.';
+    }
+    status(done);
+  } catch (e) {
+    if (!$('open').hidden) $('addMsg').textContent = SAVE_ERRORS[e.message] || say(e);
+  } finally {
+    $('addYes').disabled = false;
+  }
+}
+$('addYes').addEventListener('click', () => {
+  const old = findExisting(items, siteUrl(), $('addUser').value);
+  if (old && old.prot) guard(old, false, doSave); else doSave();
+});
 
 /* ---------- Start ---------- */
 

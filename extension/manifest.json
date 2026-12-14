@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Vault",
   "short_name": "Vault",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Fills sign-in forms from your own self-hosted Vault. Only when you click, and only on the tab you are looking at.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqP2iOHpeHbeWmcK2BC6n1N1b5SUmY/vO+ohEbwpTtaQXnx2xwRBT187nOfd6UTSYpq3UxhVkFw0ErwCIvU7xnljE0o5l2sg/g+vwwBJkk6kBBoAAjziG+x8a/XXk6qcS1cGn35qWC7u8iQrNEloQCsXxg1sbhSxP265zGQMrZEDWo5owTAD4xKjseJjizZVXyDEOCURjkHDk6/p8t/3RTsIomtY0SAR8HkcRaSMJbmNgl/mEROoHaHeTqntWbLKbvWQ5smzfdR/k1qFoypo7K0flNo7ql4d2Lruofvfc8LsnTcYIVxADGZYXdLcEjdqss3laKZ4r9dv1K+mocp/kXwIDAQAB",
   "icons": { "16": "icons/icon-16.png", "32": "icons/icon-32.png", "48": "icons/icon-48.png", "128": "icons/icon-128.png" },

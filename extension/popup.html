@@ -44,6 +44,29 @@
 <main id="open" hidden>
   <p id="site" class="site"></p>
   <p id="siteNote" class="muted small" hidden></p>
+  <button id="addBtn" class="link small" type="button" hidden>Save a login for this site</button>
+  <div id="addPanel" class="panel" hidden>
+    <label>Name
+      <input id="addTitle" type="text" autocomplete="off">
+    </label>
+    <label>Username
+      <input id="addUser" type="text" autocomplete="off" autocapitalize="none" spellcheck="false">
+    </label>
+    <label>Password
+      <input id="addPass" type="password" autocomplete="off">
+    </label>
+    <div class="row left">
+      <button id="addShow" class="mini" type="button">Show</button>
+      <button id="addGen" class="mini" type="button">Generate a password</button>
+    </div>
+    <label id="addFillRow" class="check" hidden><input id="addFill" type="checkbox" checked> Put this password into the page</label>
+    <p id="addNote" class="muted small"></p>
+    <div class="row">
+      <button id="addNo" class="btn" type="button">Cancel</button>
+      <button id="addYes" class="btn primary" type="button">Save</button>
+    </div>
+    <p id="addMsg" class="msg" role="alert"></p>
+  </div>
   <input id="q" type="search" placeholder="Search all entries" autocomplete="off" aria-label="Search all entries">
   <div id="confirm" class="confirm" hidden>
     <p id="confirmText"></p>

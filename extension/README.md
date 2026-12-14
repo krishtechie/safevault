@@ -1,13 +1,15 @@
 # Vault browser extension
 
-Fills sign-in forms from your own Vault, in Chrome on a computer. It reads the vault and fills; it never changes it.
+Fills sign-in forms from your own Vault, in Chrome on a computer, and saves new logins and changed passwords back to it.
 
 ## What it does
 
 - Click the Vault button on a sign-in page. It lists the logins saved for that exact site. Click **Fill**.
 - **User**, **Pass** and **Code** copy the username, the password and the current one-time code.
 - **Search all entries** finds any login. Filling one saved for a different site asks you to confirm, and shows both site names.
-- A protected entry asks for your master password before it is copied or filled.
+- A protected entry asks for your master password before it is copied, filled or updated.
+- **Save a login for this site** picks up the username and password typed on the page. For a new account, **Generate a password** makes one, saves it and puts it into the page's new-password fields.
+- If the site and username already have an entry, the same button becomes **Update password**. The old password is kept in the entry's history.
 - It locks after 5 minutes without use, with the **Lock** button, and whenever the browser closes.
 
 ## How it is kept safe
@@ -24,6 +26,8 @@ Fills sign-in forms from your own Vault, in Chrome on a computer. It reads the v
 | Talks to one server only: the address you give it | Chrome asks you to allow exactly that address |
 | Keeps the unlocked vault key in memory only | It is never written to disk and is gone when the browser closes |
 | Keeps its own session with the server, apart from the website's | Signing in with one never disturbs the other |
+| Saves by applying one change to the newest copy on the server, on the condition that nothing was saved in between | It can never overwrite a change made on another device |
+| Writes entries through the app's own validation and format | What the extension saves is exactly what the app would have saved |
 
 It runs the same encryption code as the app (`js/core.js`), copied byte for byte and checked by the tests.
 
@@ -45,7 +49,8 @@ To update it, pull the repository and click the reload arrow on the extension's 
 ## Limits
 
 - Chrome on a computer only. Phones do not allow this kind of extension.
-- It does not save new logins or update changed passwords yet. Do that in the app.
+- It saves a login and updates a password. Notes, tags, authenticator keys, favourites and the protected mark are set in the app.
+- It does not offer to save by itself after you sign in somewhere. You click **Save a login for this site**.
 - A security key cannot be used to sign the extension in; use an authenticator code or a backup code.
 - A copied password stays on the clipboard until you copy something else. The extension cannot clear it after its popup closes.
 - On a page that signs in inside a frame, or that Chrome protects (its own pages, the Web Store), use the copy buttons.
