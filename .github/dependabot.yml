@@ -7,3 +7,8 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 3
+    groups:
+      # CodeQL's init and analyze steps must always be the same version, so they are updated in one pull request.
+      codeql:
+        patterns:
+          - github/codeql-action*
